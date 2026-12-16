@@ -1,0 +1,40 @@
+# Dependências
+node_modules/
+
+# Variáveis de ambiente e segredos
+.env
+.env.*
+!.env.example
+www/js/config/runtimeConfig.js
+www/js/config/supabaseConfig.js
+
+# Chaves, certificados e credenciais
+*.pem
+*.key
+*.jks
+*.keystore
+google-services.json
+
+# Logs e arquivos temporários
+*.log
+npm-debug.log*
+logs/
+.temp/
+
+# Sistema Operacional
+.DS_Store
+Thumbs.db
+
+# Builds Android e Gradle
+android/app/build/
+android/.gradle/
+*.apk
+*.aab
+
+# Caches e configurações locais de IDEs
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.iml
+*.swp
+*.swo

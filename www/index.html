@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self';">
+  <meta name="description" content="Checklist inteligente de supermercado com múltiplas listas, compartilhamento com RBAC, orçamento, WhatsApp, PDF e suporte offline (PWA).">
+  <meta name="theme-color" content="#0f62fe">
+  <title>Mercado Checklist</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="stylesheet" href="./css/styles.css">
+  <script src="./vendor/jspdf.umd.min.js" defer></script>
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <!-- Montagem dinâmica do Menu Lateral Vertical (DrawerMenu.js) -->
+  <div id="drawer-mount"></div>
+
+  <main class="app-container">
+    <header class="app-header">
+      <div class="header-left">
+        <button
+          type="button"
+          id="btn-drawer-open"
+          class="btn-hamburger"
+          aria-label="Abrir menu lateral"
+          aria-controls="drawer-panel"
+          aria-expanded="false"
+        >☰</button>
+        <div class="header-title-wrap">
+          <div class="header-title-row">
+            <h1 id="active-list-title" class="app-title">Mercado Checklist</h1>
+            <span id="active-role-badge" class="role-badge role-owner">Proprietário</span>
+          </div>
+          <p id="header-subtitle" class="app-subtitle">Organize suas compras em tempo real</p>
+        </div>
+      </div>
+      <button type="button" id="btn-theme-toggle" class="btn-theme" aria-label="Alternar tema">
+        <span id="theme-icon" aria-hidden="true">🌙</span>
+      </button>
+    </header>
+
+    <!-- Banner exibido quando o usuário possui papel Somente Leitura (viewer) -->
+    <div id="readonly-banner" class="readonly-banner" role="status" hidden>
+      Modo somente leitura — você pode visualizar itens e totais, mas não fazer alterações nesta lista.
+    </div>
+
+    <!-- Resumo Financeiro Fixo -->
+    <section class="summary-sticky" aria-label="Resumo financeiro da compra">
+      <div class="summary-grid">
+        <div class="summary-card in-cart">
+          <span class="summary-label">No Carrinho</span>
+          <strong id="total-in-cart" class="summary-value">R$ 0,00</strong>
+          <span id="count-in-cart" class="summary-count">0 itens</span>
+        </div>
+        <div class="summary-card">
+          <span class="summary-label">Restante</span>
+          <strong id="total-remaining" class="summary-value">R$ 0,00</strong>
+          <span id="count-remaining" class="summary-count">0 itens</span>
+        </div>
+        <div class="summary-card grand-total">
+          <span class="summary-label">Estimado</span>
+          <strong id="total-grand" class="summary-value">R$ 0,00</strong>
+          <span id="count-total" class="summary-count">0 itens</span>
+        </div>
+      </div>
+
+      <div class="budget-row">
+        <div class="budget-header">
+          <span id="budget-text" class="budget-text">Nenhum orçamento definido</span>
+          <button type="button" id="btn-budget" class="btn-link">Definir orçamento</button>
+        </div>
+        <div id="budget-bar-wrap" class="budget-bar-wrap" hidden>
+          <div id="budget-bar-fill" class="budget-bar-fill"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Cadastro de Item (oculto automaticamente para viewer) -->
+    <section id="add-item-section" class="card" aria-label="Adicionar novo item">
+      <form id="item-form" class="form-grid" novalidate>
+        <div class="field-row-2">
+          <div>
+            <label for="desc" class="field-label">Item</label>
+            <input type="text" id="desc" placeholder="Ex: Arroz integral" autocomplete="off" required>
+          </div>
+          <div>
+            <label for="category" class="field-label">Categoria</label>
+            <select id="category" aria-label="Categoria do item"></select>
+          </div>
+        </div>
+
+        <div class="field-row-3">
+          <div>
+            <label for="qtd" class="field-label">Qtd</label>
+            <input type="number" id="qtd" value="1" min="0.01" step="any" placeholder="1" required>
+          </div>
+          <div>
+            <label for="unit" class="field-label">Unidade</label>
+            <select id="unit" aria-label="Unidade de medida"></select>
+          </div>
+          <div>
+            <label for="price" class="field-label">Preço unitário (R$)</label>
+            <input type="number" id="price" min="0" step="0.01" placeholder="Opcional (0,00)">
+          </div>
+        </div>
+
+        <button type="submit" class="btn-primary">+ Adicionar à lista</button>
+      </form>
+    </section>
+
+    <!-- Busca, Filtros e Ações em Lote -->
+    <section class="card controls-stack" aria-label="Busca e filtros">
+      <div class="search-wrap">
+        <input type="search" id="search-input" placeholder="Buscar item ou categoria..." aria-label="Buscar item ou categoria">
+        <button type="button" id="btn-clear-search" class="btn-clear-search" aria-label="Limpar busca" hidden>✕</button>
+      </div>
+
+      <div class="filter-tabs" role="group" aria-label="Filtrar por status">
+        <button type="button" class="filter-tab active" data-filter="all" aria-pressed="true">
+          <span>Todos</span>
+          <span id="filter-count-all" class="tab-count">0</span>
+        </button>
+        <button type="button" class="filter-tab" data-filter="pending" aria-pressed="false">
+          <span>Pendentes</span>
+          <span id="filter-count-pending" class="tab-count">0</span>
+        </button>
+        <button type="button" class="filter-tab" data-filter="done" aria-pressed="false">
+          <span>Carrinho</span>
+          <span id="filter-count-done" class="tab-count">0</span>
+        </button>
+      </div>
+
+      <div class="secondary-controls">
+        <select id="category-filter" class="category-filter-select" aria-label="Filtrar por categoria"></select>
+        <div class="bulk-actions">
+          <button type="button" id="btn-clear-done" class="btn-secondary btn-sm" disabled>Limpar carrinho</button>
+          <button type="button" id="btn-clear-all" class="btn-secondary btn-sm" disabled>Limpar tudo</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Lista de Compras -->
+    <ul id="list" class="item-list" aria-label="Itens da lista de compras"></ul>
+
+    <!-- Ações de Exportação -->
+    <section class="actions-row" aria-label="Exportar lista">
+      <button type="button" id="btn-share" class="btn-action btn-share">Compartilhar WhatsApp</button>
+      <button type="button" id="btn-pdf" class="btn-action btn-pdf">Gerar PDF</button>
+    </section>
+  </main>
+
+  <!-- Modal de Edição de Item -->
+  <div id="edit-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title" hidden>
+    <div class="modal-card">
+      <h2 id="edit-modal-title" class="modal-title">Editar item</h2>
+      <form id="edit-form" class="form-grid" novalidate>
+        <div>
+          <label for="edit-desc" class="field-label">Nome do item</label>
+          <input type="text" id="edit-desc" required>
+        </div>
+        <div>
+          <label for="edit-category" class="field-label">Categoria</label>
+          <select id="edit-category"></select>
+        </div>
+        <div class="field-row-3">
+          <div>
+            <label for="edit-qtd" class="field-label">Qtd</label>
+            <input type="number" id="edit-qtd" min="0.01" step="any" required>
+          </div>
+          <div>
+            <label for="edit-unit" class="field-label">Unidade</label>
+            <select id="edit-unit"></select>
+          </div>
+          <div>
+            <label for="edit-price" class="field-label">Preço (R$)</label>
+            <input type="number" id="edit-price" min="0" step="0.01" placeholder="0,00">
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-edit-cancel" class="btn-secondary">Cancelar</button>
+          <button type="submit" class="btn-primary">Salvar alterações</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Orçamento Máximo -->
+  <div id="budget-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="budget-modal-title" hidden>
+    <div class="modal-card">
+      <h2 id="budget-modal-title" class="modal-title">Orçamento máximo</h2>
+      <form id="budget-form" class="form-grid" novalidate>
+        <div>
+          <label for="budget-input" class="field-label">Valor limite da compra (R$)</label>
+          <input type="number" id="budget-input" min="0" step="0.01" placeholder="Ex: 350,00">
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-budget-clear" class="btn-secondary" hidden>Remover</button>
+          <button type="button" id="btn-budget-cancel" class="btn-secondary">Cancelar</button>
+          <button type="submit" class="btn-primary">Salvar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Múltiplas Listas (Minhas Listas / Compartilhadas Comigo) -->
+  <div id="lists-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lists-modal-title" hidden>
+    <div class="modal-card">
+      <h2 id="lists-modal-title" class="modal-title">Gerenciar Listas</h2>
+      <p class="modal-subtitle">Alterne entre suas listas ou crie novas listas de compras.</p>
+
+      <div class="modal-tabs" role="tablist">
+        <button type="button" id="tab-lists-own" class="modal-tab active" role="tab">Minhas Listas</button>
+        <button type="button" id="tab-lists-shared" class="modal-tab" role="tab">Compartilhadas</button>
+      </div>
+
+      <div id="lists-modal-container" class="lists-modal-container"></div>
+
+      <form id="new-list-form" class="form-grid" novalidate>
+        <label for="new-list-name" class="field-label">Criar nova lista</label>
+        <div class="inline-create-row">
+          <input type="text" id="new-list-name" placeholder="Ex: Churrasco de Domingo" autocomplete="off">
+          <button type="submit" class="btn-primary">Criar</button>
+        </div>
+      </form>
+
+      <div class="modal-actions">
+        <button type="button" id="btn-lists-close" class="btn-secondary">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal de Compartilhar & Permissões (RBAC) -->
+  <div id="share-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="share-modal-title" hidden>
+    <div class="modal-card">
+      <h2 id="share-modal-title" class="modal-title">Compartilhar &amp; Permissões</h2>
+      <p id="share-list-name" class="modal-subtitle"></p>
+
+      <div id="share-local-notice" class="info-box" hidden>
+        <span>Você está no <strong>Modo Local</strong>. Para convidar pessoas com sincronização em tempo real e controle de permissões (RBAC), entre com sua conta Supabase.</span>
+        <button type="button" id="btn-share-open-auth" class="btn-primary btn-sm">Entrar / Criar Conta</button>
+      </div>
+
+      <form id="invite-form" class="form-grid" novalidate>
+        <div>
+          <label for="invite-role-select" class="field-label">Nível de acesso do convite</label>
+          <select id="invite-role-select"></select>
+          <p id="invite-role-hint" class="field-hint"></p>
+        </div>
+        <button type="submit" class="btn-primary">Gerar link de convite</button>
+      </form>
+
+      <div id="invite-result-box" class="invite-result-box" hidden>
+        <input type="text" id="invite-link-input" readonly aria-label="Link de convite gerado">
+        <button type="button" id="btn-invite-copy" class="btn-secondary">Copiar</button>
+      </div>
+
+      <h3 class="modal-section-title">Membros com acesso</h3>
+      <div id="members-list" class="members-list"></div>
+
+      <div class="modal-actions">
+        <button type="button" id="btn-share-close" class="btn-secondary">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal de Autenticação (Entrar / Criar Conta) -->
+  <div id="auth-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" hidden>
+    <div class="modal-card">
+      <h2 id="auth-modal-title" class="modal-title">Conta na Nuvem (Supabase)</h2>
+      <p class="modal-subtitle">Sincronize suas listas e colabore em tempo real.</p>
+
+      <div id="auth-invite-banner" class="info-box info-box-accent" hidden>
+        Você recebeu um convite para uma lista compartilhada! Entre ou crie sua conta para aceitar o acesso automaticamente.
+      </div>
+
+      <div id="auth-feedback-banner" class="info-box info-box-success" role="status" hidden></div>
+
+      <div id="auth-config-notice" class="info-box" hidden>
+        As variáveis <code>SUPABASE_URL</code> e <code>SUPABASE_ANON_KEY</code> ainda não foram configuradas no <code>.env</code> (via <code>npm run build:env</code>). Você pode continuar usando normalmente no Modo Local offline.
+      </div>
+
+      <div id="auth-oauth-section" class="auth-oauth-section" hidden>
+        <button type="button" id="btn-auth-google" class="btn-google" aria-label="Continuar com Google"></button>
+        <div class="auth-divider" aria-hidden="true">
+          <span>ou continue com e-mail</span>
+        </div>
+      </div>
+
+      <div class="modal-tabs" role="tablist">
+        <button type="button" id="tab-auth-signin" class="modal-tab active" role="tab">Entrar</button>
+        <button type="button" id="tab-auth-signup" class="modal-tab" role="tab">Criar Conta</button>
+      </div>
+
+      <form id="auth-form" class="form-grid" novalidate>
+        <div id="auth-name-group" hidden>
+          <label for="auth-name" class="field-label">Nome completo</label>
+          <input type="text" id="auth-name" placeholder="Seu nome" autocomplete="name">
+        </div>
+        <div>
+          <label for="auth-email" class="field-label">E-mail</label>
+          <input type="email" id="auth-email" placeholder="voce@exemplo.com" autocomplete="email" required>
+        </div>
+        <div>
+          <div class="field-label-row">
+            <label for="auth-password" class="field-label">Senha</label>
+            <button type="button" id="btn-auth-forgot" class="btn-link btn-forgot-password">Esqueci minha senha</button>
+          </div>
+          <input type="password" id="auth-password" placeholder="Mínimo 6 caracteres" autocomplete="current-password" required>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-auth-cancel" class="btn-secondary">Continuar local</button>
+          <button type="submit" id="btn-auth-submit" class="btn-primary">Entrar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Redefinição de Senha (retorno do link de recuperação) -->
+  <div id="recovery-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="recovery-modal-title" hidden>
+    <div class="modal-card">
+      <h2 id="recovery-modal-title" class="modal-title">Definir nova senha</h2>
+      <p class="modal-subtitle">Escolha uma nova senha para sua conta Mercado Checklist.</p>
+      <form id="recovery-form" class="form-grid" novalidate>
+        <div>
+          <label for="recovery-password" class="field-label">Nova senha</label>
+          <input type="password" id="recovery-password" placeholder="Mínimo 6 caracteres" autocomplete="new-password" required>
+        </div>
+        <div>
+          <label for="recovery-password-confirm" class="field-label">Confirmar nova senha</label>
+          <input type="password" id="recovery-password-confirm" placeholder="Repita a nova senha" autocomplete="new-password" required>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="btn-recovery-cancel" class="btn-secondary">Cancelar</button>
+          <button type="submit" id="btn-recovery-submit" class="btn-primary">Salvar nova senha</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal de Confirmação -->
+  <div id="confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-title" hidden>
+    <div class="modal-card">
+      <h2 id="confirm-title" class="modal-title">Confirmar ação</h2>
+      <p id="confirm-message" class="modal-message"></p>
+      <div class="modal-actions">
+        <button type="button" id="btn-confirm-cancel" class="btn-secondary">Cancelar</button>
+        <button type="button" id="btn-confirm-accept" class="btn-danger">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toasts de Feedback -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

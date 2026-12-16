@@ -1,0 +1,33 @@
+{
+  "name": "mercado-checklist-2.0",
+  "version": "1.0.0",
+  "description": "Aplicativo híbrido (Web + Android/Capacitor) de checklist de compras de supermercado com cálculo em tempo real, persistência local, compartilhamento via WhatsApp e exportação em PDF.",
+  "scripts": {
+    "build:env": "node scripts/build-env.mjs",
+    "prepare:vendor": "node -e \"const fs=require('fs');fs.mkdirSync('www/vendor',{recursive:true});fs.copyFileSync('node_modules/jspdf/dist/jspdf.umd.min.js','www/vendor/jspdf.umd.min.js');\"",
+    "build": "npm run build:env && npm run prepare:vendor",
+    "postinstall": "npm run build",
+    "dev": "npm run build:env && npx serve www",
+    "cap:sync": "npm run build && npx cap sync android",
+    "cap:android": "npx cap open android",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "checklist",
+    "supermercado",
+    "lista-de-compras",
+    "capacitor",
+    "android",
+    "pwa"
+  ],
+  "author": "Josias Silva",
+  "license": "ISC",
+  "dependencies": {
+    "@capacitor/android": "^8.3.0",
+    "@capacitor/core": "^8.3.0",
+    "jspdf": "^4.2.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.3.0"
+  }
+}

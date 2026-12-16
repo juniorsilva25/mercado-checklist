@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Mercado Checklist</string>
+    <string name="title_activity_main">Mercado Checklist</string>
+    <string name="package_name">com.mercado.app</string>
+    <string name="custom_url_scheme">com.mercado.app</string>
+</resources>

@@ -1,0 +1,20 @@
+{
+  "name": "Mercado Checklist",
+  "short_name": "Mercado",
+  "description": "Checklist inteligente de compras de supermercado com categorias, orçamento, WhatsApp, PDF e suporte offline.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "lang": "pt-BR",
+  "background_color": "#f4f6fb",
+  "theme_color": "#0f62fe",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
