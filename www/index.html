@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self';">
   <meta name="description" content="Checklist inteligente de supermercado com múltiplas listas, compartilhamento com RBAC, orçamento, WhatsApp, PDF e suporte offline (PWA).">
-  <meta name="theme-color" content="#0f62fe">
+  <meta name="theme-color" content="#F8F8F6">
   <title>Mercado Checklist</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
@@ -50,23 +50,23 @@
     <section class="summary-sticky" aria-label="Resumo financeiro da compra">
       <div class="summary-grid">
         <div class="summary-card in-cart">
-          <span class="summary-label">No Carrinho</span>
-          <strong id="total-in-cart" class="summary-value">R$ 0,00</strong>
+          <span id="summary-label-1" class="summary-label">No Carrinho</span>
+          <strong id="total-in-cart" class="summary-value price-value">R$ 0,00</strong>
           <span id="count-in-cart" class="summary-count">0 itens</span>
         </div>
         <div class="summary-card">
-          <span class="summary-label">Restante</span>
-          <strong id="total-remaining" class="summary-value">R$ 0,00</strong>
+          <span id="summary-label-2" class="summary-label">Restante</span>
+          <strong id="total-remaining" class="summary-value price-value">R$ 0,00</strong>
           <span id="count-remaining" class="summary-count">0 itens</span>
         </div>
         <div class="summary-card grand-total">
-          <span class="summary-label">Estimado</span>
-          <strong id="total-grand" class="summary-value">R$ 0,00</strong>
+          <span id="summary-label-3" class="summary-label">Estimado</span>
+          <strong id="total-grand" class="summary-value price-value">R$ 0,00</strong>
           <span id="count-total" class="summary-count">0 itens</span>
         </div>
       </div>
 
-      <div class="budget-row">
+      <div id="budget-section" class="budget-row">
         <div class="budget-header">
           <span id="budget-text" class="budget-text">Nenhum orçamento definido</span>
           <button type="button" id="btn-budget" class="btn-link">Definir orçamento</button>
@@ -82,7 +82,10 @@
       <form id="item-form" class="form-grid" novalidate>
         <div class="field-row-2">
           <div>
-            <label for="desc" class="field-label">Item</label>
+            <div class="field-label-row">
+              <label for="desc" class="field-label">Item</label>
+              <button type="button" id="btn-add-lookup" class="btn-link btn-lookup-inline">Buscar ref. / EAN</button>
+            </div>
             <input type="text" id="desc" placeholder="Ex: Arroz integral" autocomplete="off" required>
           </div>
           <div>
@@ -91,7 +94,7 @@
           </div>
         </div>
 
-        <div class="field-row-3">
+        <div id="add-metrics-row" class="field-row-3">
           <div>
             <label for="qtd" class="field-label">Qtd</label>
             <input type="number" id="qtd" value="1" min="0.01" step="any" placeholder="1" required>
@@ -100,7 +103,7 @@
             <label for="unit" class="field-label">Unidade</label>
             <select id="unit" aria-label="Unidade de medida"></select>
           </div>
-          <div>
+          <div id="price-field-wrap">
             <label for="price" class="field-label">Preço unitário (R$)</label>
             <input type="number" id="price" min="0" step="0.01" placeholder="Opcional (0,00)">
           </div>
@@ -127,7 +130,7 @@
           <span id="filter-count-pending" class="tab-count">0</span>
         </button>
         <button type="button" class="filter-tab" data-filter="done" aria-pressed="false">
-          <span>Carrinho</span>
+          <span id="filter-label-done">Carrinho</span>
           <span id="filter-count-done" class="tab-count">0</span>
         </button>
       </div>
@@ -157,14 +160,17 @@
       <h2 id="edit-modal-title" class="modal-title">Editar item</h2>
       <form id="edit-form" class="form-grid" novalidate>
         <div>
-          <label for="edit-desc" class="field-label">Nome do item</label>
+          <div class="field-label-row">
+            <label for="edit-desc" class="field-label">Nome do item</label>
+            <button type="button" id="btn-edit-lookup" class="btn-link btn-lookup-inline">Buscar ref. / EAN</button>
+          </div>
           <input type="text" id="edit-desc" required>
         </div>
         <div>
           <label for="edit-category" class="field-label">Categoria</label>
           <select id="edit-category"></select>
         </div>
-        <div class="field-row-3">
+        <div id="edit-metrics-row" class="field-row-3">
           <div>
             <label for="edit-qtd" class="field-label">Qtd</label>
             <input type="number" id="edit-qtd" min="0.01" step="any" required>
@@ -173,7 +179,7 @@
             <label for="edit-unit" class="field-label">Unidade</label>
             <select id="edit-unit"></select>
           </div>
-          <div>
+          <div id="edit-price-field-wrap">
             <label for="edit-price" class="field-label">Preço (R$)</label>
             <input type="number" id="edit-price" min="0" step="0.01" placeholder="0,00">
           </div>
@@ -219,10 +225,11 @@
 
       <form id="new-list-form" class="form-grid" novalidate>
         <label for="new-list-name" class="field-label">Criar nova lista</label>
-        <div class="inline-create-row">
+        <div class="field-row-2">
           <input type="text" id="new-list-name" placeholder="Ex: Churrasco de Domingo" autocomplete="off">
-          <button type="submit" class="btn-primary">Criar</button>
+          <select id="new-list-type" aria-label="Tipo da nova lista"></select>
         </div>
+        <button type="submit" class="btn-primary">Criar nova lista</button>
       </form>
 
       <div class="modal-actions">
@@ -336,6 +343,121 @@
           <button type="submit" id="btn-recovery-submit" class="btn-primary">Salvar nova senha</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal Calculadora Comparativa Kg/L -->
+  <div id="unit-compare-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="compare-modal-title" hidden>
+    <div class="modal-card">
+      <h2 id="compare-modal-title" class="modal-title">Calculadora Kg / L</h2>
+      <p class="modal-subtitle">Compare duas embalagens para descobrir qual entrega o menor preço por quilo ou litro.</p>
+      <form id="unit-compare-form" class="form-grid" novalidate>
+        <div class="compare-grid">
+          <div class="compare-option-box">
+            <strong class="compare-option-title">Opção A</strong>
+            <input type="number" id="cmp-a-price" min="0.01" step="0.01" placeholder="Preço R$" aria-label="Preço da opção A" required>
+            <div class="compare-qty-row">
+              <input type="number" id="cmp-a-qty" min="0.01" step="any" placeholder="Qtd" aria-label="Quantidade da opção A" required>
+              <select id="cmp-a-unit" aria-label="Unidade da opção A">
+                <option value="Gr">Gr</option>
+                <option value="KG">KG</option>
+                <option value="ML">ML</option>
+                <option value="L">L</option>
+                <option value="UN">UN</option>
+              </select>
+            </div>
+          </div>
+          <div class="compare-option-box">
+            <strong class="compare-option-title">Opção B</strong>
+            <input type="number" id="cmp-b-price" min="0.01" step="0.01" placeholder="Preço R$" aria-label="Preço da opção B" required>
+            <div class="compare-qty-row">
+              <input type="number" id="cmp-b-qty" min="0.01" step="any" placeholder="Qtd" aria-label="Quantidade da opção B" required>
+              <select id="cmp-b-unit" aria-label="Unidade da opção B">
+                <option value="KG">KG</option>
+                <option value="Gr">Gr</option>
+                <option value="L">L</option>
+                <option value="ML">ML</option>
+                <option value="UN">UN</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <button type="submit" class="btn-primary">Comparar embalagens</button>
+      </form>
+      <div id="unit-compare-result" class="compare-result" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-compare-close" class="btn-secondary">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Gerador de Churrasco & Rateio -->
+  <div id="bbq-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="bbq-modal-title" hidden>
+    <div class="modal-card">
+      <h2 id="bbq-modal-title" class="modal-title">Gerador de Churrasco &amp; Rateio</h2>
+      <p class="modal-subtitle">Calcule carnes, bebidas e acompanhamentos automaticamente e atualize o rateio por pagante.</p>
+      <form id="bbq-form" class="form-grid" novalidate>
+        <div class="field-row-2">
+          <div>
+            <label for="bbq-adults" class="field-label">Adultos (pagantes)</label>
+            <input type="number" id="bbq-adults" value="6" min="1" step="1" required>
+          </div>
+          <div>
+            <label for="bbq-children" class="field-label">Crianças</label>
+            <input type="number" id="bbq-children" value="2" min="0" step="1" required>
+          </div>
+        </div>
+        <div class="field-row-2">
+          <div>
+            <label for="bbq-drinkers" class="field-label">Bebem cerveja</label>
+            <input type="number" id="bbq-drinkers" value="4" min="0" step="1" required>
+          </div>
+          <div>
+            <label for="bbq-hours" class="field-label">Duração (horas)</label>
+            <input type="number" id="bbq-hours" value="4" min="1" max="12" step="1" required>
+          </div>
+        </div>
+        <button type="submit" class="btn-primary">Gerar itens na lista</button>
+      </form>
+      <div id="bbq-split-preview" class="info-box info-box-accent" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-bbq-update-payers" class="btn-secondary">Atualizar só rateio</button>
+        <button type="button" id="btn-bbq-close" class="btn-secondary">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Radar "Perto de mim" -->
+  <div id="nearby-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="nearby-modal-title" hidden>
+    <div class="modal-card">
+      <h2 id="nearby-modal-title" class="modal-title">Perto de mim</h2>
+      <p id="nearby-subtitle" class="modal-subtitle">Encontre estabelecimentos próximos compatíveis com a sua lista atual.</p>
+      <div class="info-box">
+        <span>Privacidade (LGPD): suas coordenadas são arredondadas para ~1,1 km antes de consultar o gateway.</span>
+      </div>
+      <button type="button" id="btn-nearby-search" class="btn-primary">Localizar estabelecimentos próximos</button>
+      <div id="nearby-results" class="nearby-list" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-nearby-close" class="btn-secondary">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Consulta EAN / Referência de Preços -->
+  <div id="item-lookup-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lookup-modal-title" hidden>
+    <div class="modal-card">
+      <h2 id="lookup-modal-title" class="modal-title">Buscar referência online / EAN</h2>
+      <p class="modal-subtitle">Digite um código de barras (8 a 14 dígitos) para identificar o produto ou o nome de um item para consultar faixa de preços.</p>
+      <form id="item-lookup-form" class="form-grid" novalidate>
+        <div class="inline-create-row">
+          <input type="text" id="lookup-query-input" placeholder="Ex: 7891000100103 ou Fone Bluetooth" autocomplete="off" required>
+          <button type="submit" id="btn-lookup-submit" class="btn-primary">Buscar</button>
+        </div>
+      </form>
+      <div id="lookup-results" class="lookup-results" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-lookup-close" class="btn-secondary">Fechar</button>
+      </div>
     </div>
   </div>
 

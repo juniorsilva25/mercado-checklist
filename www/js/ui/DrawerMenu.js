@@ -1,5 +1,5 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const APP_VERSION = 'Versão 2.1.0';
+const APP_VERSION = 'Versão 2.6.0';
 
 /**
  * Cria um ícone SVG vetorial via DOM API (sem innerHTML).
@@ -33,6 +33,10 @@ const ICONS = Object.freeze({
   shared: ['M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M9 7a4 4 0 1 0 0-8 4 4 0 0 0 0 8', 'M23 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
   permissions: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'],
   budget: ['M12 1v22', 'M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6'],
+  compare: ['M12 3v18', 'M3 7h18', 'M6 7l-3 7h6l-3-7', 'M18 7l-3 7h6l-3-7'],
+  bbq: ['M12 2c1 3 4 4 4 8a4 4 0 1 1-8 0c0-2 1-3.5 2-5 0 1.5 1 2 2 2 0-2-1-3.5 0-5z', 'M5 17h14', 'M7 17l-2 5', 'M17 17l2 5'],
+  nearby: ['M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z', 'M12 10m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0'],
+  wakeLock: ['M12 2v2', 'M12 20v2', 'M4.93 4.93l1.41 1.41', 'M17.66 17.66l1.41 1.41', 'M2 12h2', 'M20 12h2', 'M6.34 17.66l-1.41 1.41', 'M19.07 4.93l-1.41 1.41', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z'],
   theme: ['M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z'],
   whatsapp: ['M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z'],
   pdf: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6', 'M16 13H8', 'M16 17H8', 'M10 9H8']
@@ -72,6 +76,7 @@ export class DrawerMenu {
     this._onNavigate = options.onNavigate;
     this._onAuthAction = options.onAuthAction;
     this._onToggleTheme = options.onToggleTheme;
+    this._onToggleWakeLock = options.onToggleWakeLock || (() => {});
     this._onExportWhatsApp = options.onExportWhatsApp;
     this._onExportPdf = options.onExportPdf;
 
@@ -151,7 +156,10 @@ export class DrawerMenu {
       { id: 'my-lists', label: 'Minhas Listas', icon: ICONS.lists },
       { id: 'shared-lists', label: 'Compartilhadas Comigo', icon: ICONS.shared },
       { id: 'permissions', label: 'Compartilhar & Permissões', icon: ICONS.permissions },
-      { id: 'budget', label: 'Orçamento Mensal', icon: ICONS.budget }
+      { id: 'budget', label: 'Orçamento Mensal', icon: ICONS.budget },
+      { id: 'unit-compare', label: 'Calculadora Kg/L', icon: ICONS.compare },
+      { id: 'bbq-calc', label: 'Gerador de Churrasco', icon: ICONS.bbq },
+      { id: 'nearby-places', label: 'Perto de mim', icon: ICONS.nearby }
     ];
 
     const navButtons = {};
@@ -183,9 +191,31 @@ export class DrawerMenu {
       nav.appendChild(btn);
     });
 
-    // Seção Inferior (Tema + Exportação + Versão)
+    // Seção Inferior (Wake Lock + Tema + Exportação + Versão)
     const bottomSection = document.createElement('div');
     bottomSection.className = 'drawer-bottom';
+
+    const wakeBtn = document.createElement('button');
+    wakeBtn.type = 'button';
+    wakeBtn.className = 'drawer-action-btn';
+    wakeBtn.setAttribute('aria-pressed', 'false');
+
+    const wakeIconWrap = document.createElement('span');
+    wakeIconWrap.className = 'drawer-nav-icon';
+    wakeIconWrap.appendChild(createSvgIcon(ICONS.wakeLock));
+
+    const wakeLabel = document.createElement('span');
+    wakeLabel.className = 'drawer-nav-label';
+    wakeLabel.textContent = 'Manter Tela Acesa';
+
+    const wakeBadge = document.createElement('span');
+    wakeBadge.className = 'wake-lock-badge';
+    wakeBadge.textContent = 'Off';
+
+    wakeBtn.append(wakeIconWrap, wakeLabel, wakeBadge);
+    wakeBtn.addEventListener('click', () => {
+      this._onToggleWakeLock();
+    });
 
     const themeBtn = document.createElement('button');
     themeBtn.type = 'button';
@@ -230,7 +260,7 @@ export class DrawerMenu {
     footer.className = 'drawer-footer';
     footer.textContent = APP_VERSION;
 
-    bottomSection.append(themeBtn, exportRow, footer);
+    bottomSection.append(wakeBtn, themeBtn, exportRow, footer);
 
     panel.append(profileSection, nav, bottomSection);
     this._mountEl.append(backdrop, panel);
@@ -244,6 +274,8 @@ export class DrawerMenu {
       closeBtn,
       authBtn,
       navButtons,
+      wakeBtn,
+      wakeBadge,
       themeLabel
     };
   }
@@ -315,7 +347,17 @@ export class DrawerMenu {
    *   activeSection?: string
    * }} state
    */
-  update({ user, permissions, theme, ownListsCount = 0, sharedListsCount = 0, activeSection }) {
+  update({
+    user,
+    permissions,
+    strategy,
+    theme,
+    ownListsCount = 0,
+    sharedListsCount = 0,
+    wakeLockActive = false,
+    wakeLockSupported = true,
+    activeSection
+  }) {
     if (activeSection) {
       this._activeSection = activeSection;
     }
@@ -334,12 +376,18 @@ export class DrawerMenu {
       this._els.authBtn.className = 'btn-primary drawer-auth-btn';
     }
 
-    // Visibilidade por RBAC
+    // Visibilidade por RBAC e por estratégia de lista
     const permNav = this._els.navButtons.permissions.btn;
     permNav.hidden = !permissions.canManageMembers;
 
     const budgetNav = this._els.navButtons.budget.btn;
-    budgetNav.hidden = !permissions.canEditSettings;
+    budgetNav.hidden = !permissions.canEditSettings || (strategy && !strategy.showBudget);
+
+    const bbqNav = this._els.navButtons['bbq-calc'].btn;
+    bbqNav.hidden = !(strategy && strategy.showBbqGenerator);
+
+    const nearbyNav = this._els.navButtons['nearby-places'].btn;
+    nearbyNav.hidden = !user;
 
     // Badges de contagem
     const myBadge = this._els.navButtons['my-lists'].countBadge;
@@ -349,6 +397,12 @@ export class DrawerMenu {
     const sharedBadge = this._els.navButtons['shared-lists'].countBadge;
     sharedBadge.textContent = String(sharedListsCount);
     sharedBadge.hidden = sharedListsCount <= 0;
+
+    // Wake Lock toggle
+    this._els.wakeBtn.hidden = !wakeLockSupported;
+    this._els.wakeBtn.setAttribute('aria-pressed', String(Boolean(wakeLockActive)));
+    this._els.wakeBadge.textContent = wakeLockActive ? 'On' : 'Off';
+    this._els.wakeBadge.classList.toggle('is-active', Boolean(wakeLockActive));
 
     // Destaque da seção ativa
     Object.entries(this._els.navButtons).forEach(([id, entry]) => {

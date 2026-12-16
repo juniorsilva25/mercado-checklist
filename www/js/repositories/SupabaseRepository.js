@@ -1,5 +1,6 @@
 import { ShoppingItem } from '../models/ShoppingItem.js';
 import { INVITABLE_ROLES, ListPermissions } from '../models/ListPermissions.js';
+import { DEFAULT_LIST_TYPE, normalizeListType } from '../models/ListStrategy.js';
 import { LocalStorageRepository, StorageRepository } from './StorageRepository.js';
 
 const SESSION_STORAGE_KEY = 'mercado_supabase_session';
@@ -77,6 +78,7 @@ export class SupabaseRepository extends StorageRepository {
     this._session = null;
     this._activeSocket = null;
     this._heartbeatTimer = null;
+    this._listTypeCache = new Map();
     this._restoreSession();
   }
 
@@ -703,7 +705,7 @@ export class SupabaseRepository extends StorageRepository {
 
     const user = this.getCurrentUser();
     const [lists, memberships] = await Promise.all([
-      this._rest('shopping_lists?select=id,owner_id,name,budget,created_at&order=created_at.asc'),
+      this._rest('shopping_lists?select=id,owner_id,name,list_type,metadata,budget,created_at&order=created_at.asc'),
       this._rest(`list_members?user_id=eq.${encodeURIComponent(user.id)}&select=list_id,role`)
     ]);
 
@@ -713,9 +715,13 @@ export class SupabaseRepository extends StorageRepository {
     return (lists || []).map((row) => {
       const isOwner = row.owner_id === user.id;
       const role = isOwner ? 'owner' : ListPermissions.normalizeRole(roleByListId.get(row.id));
+      const listType = normalizeListType(row.list_type || DEFAULT_LIST_TYPE);
+      this._listTypeCache.set(row.id, listType);
       return {
         id: row.id,
         name: row.name,
+        listType,
+        metadata: row.metadata && typeof row.metadata === 'object' ? { ...row.metadata } : {},
         budget: row.budget !== null && row.budget !== undefined ? Number(row.budget) : null,
         role,
         isShared: !isOwner,
@@ -725,13 +731,16 @@ export class SupabaseRepository extends StorageRepository {
     });
   }
 
-  async createList({ name, budget = null }) {
+  async createList({ name, budget = null, listType = DEFAULT_LIST_TYPE, metadata = {} }) {
     if (!this._useCloud()) {
-      return this._fallback.createList({ name, budget });
+      return this._fallback.createList({ name, budget, listType, metadata });
     }
 
     const cleanName = typeof name === 'string' ? name.trim() : '';
     if (!cleanName) throw new Error('Informe um nome válido para a nova lista.');
+
+    const normalizedType = normalizeListType(listType);
+    const safeMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
 
     const user = this.getCurrentUser();
     const rows = await this._rest('shopping_lists', {
@@ -740,14 +749,20 @@ export class SupabaseRepository extends StorageRepository {
       body: {
         owner_id: user.id,
         name: cleanName,
+        list_type: normalizedType,
+        metadata: safeMetadata,
         budget: budget && Number(budget) > 0 ? Number(budget) : null
       }
     });
 
     const created = rows && rows[0];
+    const createdType = normalizeListType(created.list_type || normalizedType);
+    this._listTypeCache.set(created.id, createdType);
     return {
       id: created.id,
       name: created.name,
+      listType: createdType,
+      metadata: created.metadata && typeof created.metadata === 'object' ? { ...created.metadata } : {},
       budget: created.budget !== null ? Number(created.budget) : null,
       role: 'owner',
       isShared: false,
@@ -767,6 +782,12 @@ export class SupabaseRepository extends StorageRepository {
       if (!cleanName) throw new Error('O nome da lista não pode ficar vazio.');
       payload.name = cleanName;
     }
+    if (changes.listType !== undefined) {
+      payload.list_type = normalizeListType(changes.listType);
+    }
+    if (changes.metadata !== undefined && changes.metadata && typeof changes.metadata === 'object') {
+      payload.metadata = changes.metadata;
+    }
     if (changes.budget !== undefined) {
       payload.budget = changes.budget && Number(changes.budget) > 0 ? Number(changes.budget) : null;
     }
@@ -778,9 +799,14 @@ export class SupabaseRepository extends StorageRepository {
     });
 
     const updated = rows && rows[0];
+    if (updated && updated.list_type) {
+      this._listTypeCache.set(updated.id, normalizeListType(updated.list_type));
+    }
     return updated ? {
       id: updated.id,
       name: updated.name,
+      listType: normalizeListType(updated.list_type || DEFAULT_LIST_TYPE),
+      metadata: updated.metadata && typeof updated.metadata === 'object' ? { ...updated.metadata } : {},
       budget: updated.budget !== null ? Number(updated.budget) : null
     } : null;
   }
@@ -793,20 +819,25 @@ export class SupabaseRepository extends StorageRepository {
     await this._rest(`shopping_lists?id=eq.${encodeURIComponent(listId)}`, {
       method: 'DELETE'
     });
+    this._listTypeCache.delete(listId);
     return true;
   }
 
-  _mapRowToItem(row) {
-    return ShoppingItem.fromRaw({
-      id: row.id,
-      desc: row.description,
-      qtd: Number(row.qtd),
-      unit: row.unit,
-      price: Number(row.price),
-      category: row.category,
-      done: Boolean(row.done),
-      createdAt: row.created_at
-    });
+  _mapRowToItem(row, listType = DEFAULT_LIST_TYPE) {
+    return ShoppingItem.fromRaw(
+      {
+        id: row.id,
+        desc: row.description,
+        qtd: Number(row.qtd),
+        unit: row.unit,
+        price: Number(row.price),
+        category: row.category,
+        done: Boolean(row.done),
+        createdAt: row.created_at,
+        metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {}
+      },
+      listType
+    );
   }
 
   async loadListItems(listId) {
@@ -814,11 +845,12 @@ export class SupabaseRepository extends StorageRepository {
       return this._fallback.loadListItems(listId);
     }
 
+    const listType = this._listTypeCache.get(listId) || DEFAULT_LIST_TYPE;
     const rows = await this._rest(
-      `shopping_items?list_id=eq.${encodeURIComponent(listId)}&select=id,description,qtd,unit,price,category,done,created_at&order=created_at.asc`
+      `shopping_items?list_id=eq.${encodeURIComponent(listId)}&select=id,description,qtd,unit,price,category,done,metadata,created_at&order=created_at.asc`
     );
 
-    const items = (rows || []).map((row) => this._mapRowToItem(row)).filter(Boolean);
+    const items = (rows || []).map((row) => this._mapRowToItem(row, listType)).filter(Boolean);
     return { items, migrated: false, recoveredFromError: false };
   }
 
@@ -827,7 +859,8 @@ export class SupabaseRepository extends StorageRepository {
       return this._fallback.addListItem(listId, item);
     }
 
-    const valid = item instanceof ShoppingItem ? item : new ShoppingItem(item);
+    const listType = this._listTypeCache.get(listId) || DEFAULT_LIST_TYPE;
+    const valid = item instanceof ShoppingItem ? item : new ShoppingItem(item, listType);
     const user = this.getCurrentUser();
 
     const rows = await this._rest('shopping_items', {
@@ -841,11 +874,12 @@ export class SupabaseRepository extends StorageRepository {
         unit: valid.unit,
         price: valid.price,
         category: valid.category,
-        done: valid.done
+        done: valid.done,
+        metadata: valid.metadata || {}
       }
     });
 
-    return this._mapRowToItem(rows[0]);
+    return this._mapRowToItem(rows[0], listType);
   }
 
   async updateListItem(listId, item) {
@@ -853,7 +887,8 @@ export class SupabaseRepository extends StorageRepository {
       return this._fallback.updateListItem(listId, item);
     }
 
-    const valid = item instanceof ShoppingItem ? item : new ShoppingItem(item);
+    const listType = this._listTypeCache.get(listId) || DEFAULT_LIST_TYPE;
+    const valid = item instanceof ShoppingItem ? item : new ShoppingItem(item, listType);
     const rows = await this._rest(
       `shopping_items?id=eq.${encodeURIComponent(valid.id)}&list_id=eq.${encodeURIComponent(listId)}`,
       {
@@ -865,12 +900,13 @@ export class SupabaseRepository extends StorageRepository {
           unit: valid.unit,
           price: valid.price,
           category: valid.category,
-          done: valid.done
+          done: valid.done,
+          metadata: valid.metadata || {}
         }
       }
     );
 
-    return rows && rows[0] ? this._mapRowToItem(rows[0]) : valid;
+    return rows && rows[0] ? this._mapRowToItem(rows[0], listType) : valid;
   }
 
   async removeListItem(listId, itemId) {
@@ -948,6 +984,45 @@ export class SupabaseRepository extends StorageRepository {
     });
 
     return members;
+  }
+
+  /**
+   * Invoca a Edge Function `/functions/v1/intelligence-gateway` com JWT Bearer.
+   * @param {'nearby-places' | 'search-product' | 'lookup-ean'} action
+   * @param {Record<string, unknown>} [payload]
+   */
+  async invokeIntelligence(action, payload = {}) {
+    if (!this._useCloud()) {
+      throw new Error('Entre na sua conta Supabase para usar recursos de busca online e localização.');
+    }
+
+    const token = await this._ensureFreshToken();
+
+    try {
+      const response = await this._fetch(`${this._config.url}/functions/v1/intelligence-gateway`, {
+        method: 'POST',
+        headers: {
+          apikey: this._config.anonKey,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ action, ...payload })
+      });
+
+      const text = await response.text();
+      const parsed = text ? JSON.parse(text) : null;
+
+      if (!response.ok) {
+        const msg = (parsed && (parsed.error || parsed.message))
+          || `Erro HTTP ${response.status} ao consultar intelligence-gateway.`;
+        throw new Error(msg);
+      }
+
+      return parsed;
+    } catch (error) {
+      console.error(`Erro ao invocar intelligence-gateway (${action}):`, error);
+      throw error;
+    }
   }
 
   /**

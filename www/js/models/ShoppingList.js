@@ -1,18 +1,26 @@
-import { ShoppingItem, CATEGORIES } from './ShoppingItem.js';
+import { ShoppingItem } from './ShoppingItem.js';
+import { DEFAULT_LIST_TYPE, getListStrategy, normalizeListType } from './ListStrategy.js';
 import { normalizeText } from '../utils/formatters.js';
 
 export const STATUS_FILTERS = Object.freeze(['all', 'pending', 'done']);
 
 /**
  * Agregado responsável pela gestão da coleção de itens, filtros, busca,
- * ordenação, orçamento e cálculos financeiros consolidados.
+ * ordenação, orçamento e cálculos financeiros/progresso conforme `ListStrategy`.
  */
 export class ShoppingList {
   /**
    * @param {ShoppingItem[]} [initialItems]
    * @param {number | null} [budget]
+   * @param {{ listType?: string, metadata?: Record<string, unknown> }} [options]
    */
-  constructor(initialItems = [], budget = null) {
+  constructor(initialItems = [], budget = null, options = {}) {
+    this._listType = normalizeListType(options.listType ?? DEFAULT_LIST_TYPE);
+    this._strategy = getListStrategy(this._listType);
+    this._metadata = options.metadata && typeof options.metadata === 'object' && !Array.isArray(options.metadata)
+      ? { ...options.metadata }
+      : {};
+
     this._items = Array.isArray(initialItems)
       ? initialItems.filter((item) => item instanceof ShoppingItem)
       : [];
@@ -27,6 +35,18 @@ export class ShoppingList {
     const numeric = Number(value);
     if (!Number.isFinite(numeric) || numeric <= 0) return null;
     return numeric;
+  }
+
+  get listType() {
+    return this._listType;
+  }
+
+  get strategy() {
+    return this._strategy;
+  }
+
+  get metadata() {
+    return { ...this._metadata };
   }
 
   get items() {
@@ -51,6 +71,15 @@ export class ShoppingList {
 
   get isEmpty() {
     return this._items.length === 0;
+  }
+
+  /**
+   * Atualiza metadados específicos da lista (ex.: número de pagantes no Churrasco).
+   * @param {Record<string, unknown>} changes
+   */
+  setMetadata(changes) {
+    if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return;
+    this._metadata = { ...this._metadata, ...changes };
   }
 
   /**
@@ -90,18 +119,20 @@ export class ShoppingList {
    * @param {string} category
    */
   setCategoryFilter(category) {
-    if (category === 'all' || CATEGORIES.includes(category)) {
+    if (category === 'all' || this._strategy.categories.includes(category)) {
       this._categoryFilter = category;
     }
   }
 
   /**
-   * Adiciona um novo item validado à lista.
+   * Adiciona um novo item validado à lista respeitando o `listType`.
    * @param {object} data
    * @returns {ShoppingItem}
    */
   addItem(data) {
-    const item = data instanceof ShoppingItem ? data : new ShoppingItem(data);
+    const item = data instanceof ShoppingItem
+      ? data
+      : new ShoppingItem(data, this._listType);
     this._items.push(item);
     return item;
   }
@@ -175,17 +206,22 @@ export class ShoppingList {
   }
 
   /**
-   * Ordena itens priorizando pendentes antes de concluídos, depois categoria e descrição.
+   * Ordena itens priorizando pendentes antes de concluídos, depois categoria da estratégia e descrição.
    * @param {ShoppingItem[]} items
    * @returns {ShoppingItem[]}
    */
   _sortItems(items) {
+    const orderedCategories = this._strategy.categories;
     return [...items].sort((a, b) => {
       if (a.done !== b.done) return a.done ? 1 : -1;
 
-      const catIndexA = CATEGORIES.indexOf(a.category);
-      const catIndexB = CATEGORIES.indexOf(b.category);
-      if (catIndexA !== catIndexB) return catIndexA - catIndexB;
+      const catIndexA = orderedCategories.indexOf(a.category);
+      const catIndexB = orderedCategories.indexOf(b.category);
+      if (catIndexA !== catIndexB) {
+        if (catIndexA === -1) return 1;
+        if (catIndexB === -1) return -1;
+        return catIndexA - catIndexB;
+      }
 
       return a.desc.localeCompare(b.desc, 'pt-BR', { sensitivity: 'base' });
     });
@@ -216,13 +252,20 @@ export class ShoppingList {
   }
 
   /**
-   * Agrupa todos os itens por categoria na ordem padrão (para exportação).
+   * Agrupa todos os itens por categoria na ordem da estratégia (para exportação).
    * @returns {Map<string, ShoppingItem[]>}
    */
   getGroupedByCategory() {
     const groups = new Map();
+    const knownCategories = [...this._strategy.categories];
 
-    CATEGORIES.forEach((category) => {
+    this._items.forEach((item) => {
+      if (!knownCategories.includes(item.category)) {
+        knownCategories.push(item.category);
+      }
+    });
+
+    knownCategories.forEach((category) => {
       const catItems = this._items
         .filter((item) => item.category === category)
         .sort((a, b) => {
@@ -273,6 +316,13 @@ export class ShoppingList {
       budgetUsagePercent,
       budgetBalance
     };
+  }
+
+  /**
+   * Calcula o resumo contextual da lista conforme sua estratégia (`market`, `bbq`, `travel`, `gifts`).
+   */
+  getSummary() {
+    return this._strategy.computeSummary(this, this._metadata);
   }
 
   /**

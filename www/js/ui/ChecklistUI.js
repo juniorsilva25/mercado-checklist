@@ -1,11 +1,19 @@
-import { ALLOWED_UNITS, CATEGORIES, DEFAULT_CATEGORY, DEFAULT_UNIT } from '../models/ShoppingItem.js';
 import { ShoppingList } from '../models/ShoppingList.js';
+import {
+  DEFAULT_LIST_TYPE,
+  getAllListStrategies,
+  getListStrategy
+} from '../models/ListStrategy.js';
 import {
   INVITABLE_ROLES,
   ListPermissions,
   ROLE_DESCRIPTIONS,
   ROLE_LABELS
 } from '../models/ListPermissions.js';
+import { UnitPriceComparator } from '../services/UnitPriceComparator.js';
+import { BbqCalculator } from '../services/BbqCalculator.js';
+import { WakeLockService } from '../services/WakeLockService.js';
+import { IntelligenceService, buildSafeMapsUrl, sanitizeHttpsUrl } from '../services/IntelligenceService.js';
 import { formatCurrency, formatQuantity } from '../utils/formatters.js';
 import { DrawerMenu } from './DrawerMenu.js';
 
@@ -91,6 +99,13 @@ export class ChecklistUI {
     this._pendingInviteToken = null;
     this._theme = 'light';
     this._drawer = null;
+    this._lookupTarget = 'add';
+    this._wakeLock = new WakeLockService({
+      onChange: () => this._syncDrawerState()
+    });
+    this._intelligence = new IntelligenceService({
+      repository: this._repo
+    });
     this._dom = {};
   }
 
@@ -112,6 +127,7 @@ export class ChecklistUI {
       onNavigate: (action) => this._handleDrawerNavigate(action),
       onAuthAction: () => this._handleDrawerAuthAction(),
       onToggleTheme: () => this._applyTheme(this._theme === 'dark' ? 'light' : 'dark', true),
+      onToggleWakeLock: () => this._handleToggleWakeLock(),
       onExportWhatsApp: () => this._handleShare(),
       onExportPdf: () => this._handlePdf()
     });
@@ -150,12 +166,16 @@ export class ChecklistUI {
       readonlyBanner: document.getElementById('readonly-banner'),
 
       // Resumo financeiro e orçamento
+      summaryLabel1: document.getElementById('summary-label-1'),
+      summaryLabel2: document.getElementById('summary-label-2'),
+      summaryLabel3: document.getElementById('summary-label-3'),
       totalInCart: document.getElementById('total-in-cart'),
       totalRemaining: document.getElementById('total-remaining'),
       totalGrand: document.getElementById('total-grand'),
       countInCart: document.getElementById('count-in-cart'),
       countRemaining: document.getElementById('count-remaining'),
       countTotal: document.getElementById('count-total'),
+      budgetSection: document.getElementById('budget-section'),
       budgetText: document.getElementById('budget-text'),
       budgetBtn: document.getElementById('btn-budget'),
       budgetBarWrap: document.getElementById('budget-bar-wrap'),
@@ -164,16 +184,20 @@ export class ChecklistUI {
       // Formulário de adição
       addSection: document.getElementById('add-item-section'),
       addForm: document.getElementById('item-form'),
+      addMetricsRow: document.getElementById('add-metrics-row'),
+      addLookupBtn: document.getElementById('btn-add-lookup'),
       descInput: document.getElementById('desc'),
       categorySelect: document.getElementById('category'),
       qtdInput: document.getElementById('qtd'),
       unitSelect: document.getElementById('unit'),
+      priceFieldWrap: document.getElementById('price-field-wrap'),
       priceInput: document.getElementById('price'),
 
       // Busca, filtros e ações em lote
       searchInput: document.getElementById('search-input'),
       clearSearchBtn: document.getElementById('btn-clear-search'),
       filterButtons: Array.from(document.querySelectorAll('[data-filter]')),
+      filterLabelDone: document.getElementById('filter-label-done'),
       filterCountAll: document.getElementById('filter-count-all'),
       filterCountPending: document.getElementById('filter-count-pending'),
       filterCountDone: document.getElementById('filter-count-done'),
@@ -189,10 +213,13 @@ export class ChecklistUI {
       // Modal de edição de item
       editModal: document.getElementById('edit-modal'),
       editForm: document.getElementById('edit-form'),
+      editMetricsRow: document.getElementById('edit-metrics-row'),
+      editLookupBtn: document.getElementById('btn-edit-lookup'),
       editDesc: document.getElementById('edit-desc'),
       editCategory: document.getElementById('edit-category'),
       editQtd: document.getElementById('edit-qtd'),
       editUnit: document.getElementById('edit-unit'),
+      editPriceFieldWrap: document.getElementById('edit-price-field-wrap'),
       editPrice: document.getElementById('edit-price'),
       editCancelBtn: document.getElementById('btn-edit-cancel'),
 
@@ -217,6 +244,7 @@ export class ChecklistUI {
       listsContainer: document.getElementById('lists-modal-container'),
       newListForm: document.getElementById('new-list-form'),
       newListNameInput: document.getElementById('new-list-name'),
+      newListTypeSelect: document.getElementById('new-list-type'),
       listsCloseBtn: document.getElementById('btn-lists-close'),
 
       // Modal de Compartilhar & Permissões
@@ -259,29 +287,62 @@ export class ChecklistUI {
       recoveryCancelBtn: document.getElementById('btn-recovery-cancel'),
       recoverySubmitBtn: document.getElementById('btn-recovery-submit'),
 
+      // Modal Calculadora Kg/L
+      compareModal: document.getElementById('unit-compare-modal'),
+      compareForm: document.getElementById('unit-compare-form'),
+      cmpAPrice: document.getElementById('cmp-a-price'),
+      cmpAQty: document.getElementById('cmp-a-qty'),
+      cmpAUnit: document.getElementById('cmp-a-unit'),
+      cmpBPrice: document.getElementById('cmp-b-price'),
+      cmpBQty: document.getElementById('cmp-b-qty'),
+      cmpBUnit: document.getElementById('cmp-b-unit'),
+      compareResult: document.getElementById('unit-compare-result'),
+      compareCloseBtn: document.getElementById('btn-compare-close'),
+
+      // Modal Gerador de Churrasco & Rateio
+      bbqModal: document.getElementById('bbq-modal'),
+      bbqForm: document.getElementById('bbq-form'),
+      bbqAdults: document.getElementById('bbq-adults'),
+      bbqChildren: document.getElementById('bbq-children'),
+      bbqDrinkers: document.getElementById('bbq-drinkers'),
+      bbqHours: document.getElementById('bbq-hours'),
+      bbqSplitPreview: document.getElementById('bbq-split-preview'),
+      bbqUpdatePayersBtn: document.getElementById('btn-bbq-update-payers'),
+      bbqCloseBtn: document.getElementById('btn-bbq-close'),
+
+      // Modal Radar "Perto de mim"
+      nearbyModal: document.getElementById('nearby-modal'),
+      nearbySubtitle: document.getElementById('nearby-subtitle'),
+      nearbySearchBtn: document.getElementById('btn-nearby-search'),
+      nearbyResults: document.getElementById('nearby-results'),
+      nearbyCloseBtn: document.getElementById('btn-nearby-close'),
+
+      // Modal Consulta EAN / Referência Online
+      lookupModal: document.getElementById('item-lookup-modal'),
+      lookupForm: document.getElementById('item-lookup-form'),
+      lookupInput: document.getElementById('lookup-query-input'),
+      lookupSubmitBtn: document.getElementById('btn-lookup-submit'),
+      lookupResults: document.getElementById('lookup-results'),
+      lookupCloseBtn: document.getElementById('btn-lookup-close'),
+
       // Toasts
       toastContainer: document.getElementById('toast-container')
     };
   }
 
   _populateSelects() {
-    this._fillSelect(this._dom.unitSelect, ALLOWED_UNITS, DEFAULT_UNIT);
-    this._fillSelect(this._dom.editUnit, ALLOWED_UNITS, DEFAULT_UNIT);
-    this._fillSelect(this._dom.categorySelect, CATEGORIES, DEFAULT_CATEGORY);
-    this._fillSelect(this._dom.editCategory, CATEGORIES, DEFAULT_CATEGORY);
+    this._syncStrategyControls(getListStrategy(DEFAULT_LIST_TYPE));
 
-    const catFilter = this._dom.categoryFilterSelect;
-    catFilter.replaceChildren();
-    const allOpt = document.createElement('option');
-    allOpt.value = 'all';
-    allOpt.textContent = 'Todas as categorias';
-    catFilter.appendChild(allOpt);
-    CATEGORIES.forEach((cat) => {
-      const opt = document.createElement('option');
-      opt.value = cat;
-      opt.textContent = cat;
-      catFilter.appendChild(opt);
-    });
+    const typeSelect = this._dom.newListTypeSelect;
+    if (typeSelect) {
+      typeSelect.replaceChildren();
+      getAllListStrategies().forEach((strategy) => {
+        const opt = document.createElement('option');
+        opt.value = strategy.type;
+        opt.textContent = `${strategy.icon} ${strategy.label}`;
+        typeSelect.appendChild(opt);
+      });
+    }
 
     const roleSelect = this._dom.inviteRoleSelect;
     roleSelect.replaceChildren();
@@ -297,6 +358,35 @@ export class ChecklistUI {
       roleSelect.appendChild(opt);
     });
     this._updateInviteRoleHint();
+  }
+
+  _syncStrategyControls(strategy) {
+    this._fillSelect(this._dom.unitSelect, strategy.units, strategy.defaultUnit);
+    this._fillSelect(this._dom.editUnit, strategy.units, strategy.defaultUnit);
+    this._fillSelect(this._dom.categorySelect, strategy.categories, strategy.defaultCategory);
+    this._fillSelect(this._dom.editCategory, strategy.categories, strategy.defaultCategory);
+
+    const catFilter = this._dom.categoryFilterSelect;
+    catFilter.replaceChildren();
+    const allOpt = document.createElement('option');
+    allOpt.value = 'all';
+    allOpt.textContent = 'Todas as categorias';
+    catFilter.appendChild(allOpt);
+    strategy.categories.forEach((cat) => {
+      const opt = document.createElement('option');
+      opt.value = cat;
+      opt.textContent = cat;
+      catFilter.appendChild(opt);
+    });
+
+    this._dom.descInput.placeholder = strategy.itemPlaceholder;
+    this._dom.filterLabelDone.textContent = strategy.doneFilterLabel;
+    this._dom.clearDoneBtn.textContent = strategy.clearDoneLabel;
+
+    this._dom.priceFieldWrap.hidden = !strategy.showPrices;
+    this._dom.editPriceFieldWrap.hidden = !strategy.showPrices;
+    this._dom.addMetricsRow.className = strategy.showPrices ? 'field-row-3' : 'field-row-2-compact';
+    this._dom.editMetricsRow.className = strategy.showPrices ? 'field-row-3' : 'field-row-2-compact';
   }
 
   _buildGoogleAuthButton(labelText = 'Continuar com Google') {
@@ -341,7 +431,7 @@ export class ChecklistUI {
 
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', isDark ? '#0f172a' : '#0f62fe');
+      metaTheme.setAttribute('content', isDark ? '#111113' : '#F8F8F6');
     }
 
     if (persist) {
@@ -467,6 +557,37 @@ export class ChecklistUI {
       if (event.target === this._dom.recoveryModal) this._closeModal(this._dom.recoveryModal);
     });
 
+    // Modal Calculadora Kg/L
+    this._dom.compareForm.addEventListener('submit', (event) => this._handleCompareSubmit(event));
+    this._dom.compareCloseBtn.addEventListener('click', () => this._closeModal(this._dom.compareModal));
+    this._dom.compareModal.addEventListener('click', (event) => {
+      if (event.target === this._dom.compareModal) this._closeModal(this._dom.compareModal);
+    });
+
+    // Modal Gerador de Churrasco & Rateio
+    this._dom.bbqForm.addEventListener('submit', (event) => this._handleBbqGenerate(event));
+    this._dom.bbqUpdatePayersBtn.addEventListener('click', () => this._handleBbqUpdatePayers());
+    this._dom.bbqCloseBtn.addEventListener('click', () => this._closeModal(this._dom.bbqModal));
+    this._dom.bbqModal.addEventListener('click', (event) => {
+      if (event.target === this._dom.bbqModal) this._closeModal(this._dom.bbqModal);
+    });
+
+    // Modal Radar "Perto de mim"
+    this._dom.nearbySearchBtn.addEventListener('click', () => this._handleNearbySearch());
+    this._dom.nearbyCloseBtn.addEventListener('click', () => this._closeModal(this._dom.nearbyModal));
+    this._dom.nearbyModal.addEventListener('click', (event) => {
+      if (event.target === this._dom.nearbyModal) this._closeModal(this._dom.nearbyModal);
+    });
+
+    // Modal Consulta EAN / Referência Online
+    this._dom.addLookupBtn.addEventListener('click', () => this._openLookupModal('add'));
+    this._dom.editLookupBtn.addEventListener('click', () => this._openLookupModal('edit'));
+    this._dom.lookupForm.addEventListener('submit', (event) => this._handleLookupSubmit(event));
+    this._dom.lookupCloseBtn.addEventListener('click', () => this._closeModal(this._dom.lookupModal));
+    this._dom.lookupModal.addEventListener('click', (event) => {
+      if (event.target === this._dom.lookupModal) this._closeModal(this._dom.lookupModal);
+    });
+
     // Escape fecha modais abertos
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
@@ -477,7 +598,11 @@ export class ChecklistUI {
         this._dom.listsModal,
         this._dom.shareModal,
         this._dom.authModal,
-        this._dom.recoveryModal
+        this._dom.recoveryModal,
+        this._dom.compareModal,
+        this._dom.bbqModal,
+        this._dom.nearbyModal,
+        this._dom.lookupModal
       ].forEach((modal) => {
         if (modal && !modal.hidden) this._closeModal(modal);
       });
@@ -530,12 +655,19 @@ export class ChecklistUI {
     });
 
     const { items, migrated, recoveredFromError } = await this._repo.loadListItems(meta.id);
-    this._list = new ShoppingList(items, meta.budget);
+    this._list = new ShoppingList(items, meta.budget, {
+      listType: meta.listType || DEFAULT_LIST_TYPE,
+      metadata: meta.metadata || {}
+    });
+    this._syncStrategyControls(this._list.strategy);
 
     this._unsubscribeRealtime = this._repo.subscribeToList(meta.id, async () => {
       try {
         const refreshed = await this._repo.loadListItems(meta.id);
-        this._list = new ShoppingList(refreshed.items, this._activeListMeta.budget);
+        this._list = new ShoppingList(refreshed.items, this._activeListMeta.budget, {
+          listType: this._activeListMeta.listType || DEFAULT_LIST_TYPE,
+          metadata: this._activeListMeta.metadata || {}
+        });
         this.render();
       } catch (error) {
         console.warn('Falha ao atualizar lista via Realtime:', error);
@@ -621,7 +753,32 @@ export class ChecklistUI {
     }
     if (action === 'budget') {
       this._openBudgetModal();
+      return;
     }
+    if (action === 'unit-compare') {
+      this._openCompareModal();
+      return;
+    }
+    if (action === 'bbq-calc') {
+      this._openBbqModal();
+      return;
+    }
+    if (action === 'nearby-places') {
+      this._openNearbyModal();
+    }
+  }
+
+  async _handleToggleWakeLock() {
+    if (!this._wakeLock.isSupported) {
+      this.showToast('Seu navegador não suporta manter a tela acesa automaticamente.', 'info');
+      return;
+    }
+    const active = await this._wakeLock.toggle();
+    this._syncDrawerState();
+    this.showToast(
+      active ? 'Tela mantida acesa durante as compras.' : 'Modo manter tela acesa desativado.',
+      'info'
+    );
   }
 
   async _handleDrawerAuthAction() {
@@ -650,9 +807,12 @@ export class ChecklistUI {
     this._drawer.update({
       user: this._repo.getCurrentUser(),
       permissions: this._permissions,
+      strategy: this._list.strategy,
       theme: this._theme,
       ownListsCount,
       sharedListsCount,
+      wakeLockActive: this._wakeLock.isActive,
+      wakeLockSupported: this._wakeLock.isSupported,
       activeSection
     });
   }
@@ -905,7 +1065,8 @@ export class ChecklistUI {
       selectBtn.className = 'list-picker-main';
 
       const nameEl = document.createElement('strong');
-      nameEl.textContent = listMeta.name;
+      const listStrategy = getListStrategy(listMeta.listType || DEFAULT_LIST_TYPE);
+      nameEl.textContent = `${listStrategy.icon} ${listMeta.name}`;
 
       const roleBadge = document.createElement('span');
       const perms = ListPermissions.fromRole(listMeta.role);
@@ -954,19 +1115,427 @@ export class ChecklistUI {
   async _handleCreateList(event) {
     event.preventDefault();
     const name = this._dom.newListNameInput.value.trim();
+    const listType = this._dom.newListTypeSelect ? this._dom.newListTypeSelect.value : DEFAULT_LIST_TYPE;
     if (!name) {
       this.showToast('Informe o nome da nova lista.', 'error');
       return;
     }
 
     try {
-      const created = await this._repo.createList({ name });
+      const created = await this._repo.createList({ name, listType });
       this._dom.newListNameInput.value = '';
       this._closeModal(this._dom.listsModal);
       await this._reloadListsAndActive(created.id);
-      this.showToast(`Lista "${created.name}" criada!`, 'success');
+      const strategy = getListStrategy(created.listType);
+      this.showToast(`Lista ${strategy.icon} "${created.name}" criada!`, 'success');
     } catch (error) {
       this.showToast(error.message || 'Erro ao criar nova lista.', 'error');
+    }
+  }
+
+  // =========================================================================
+  // Ferramentas Determinísticas (Calculadora Kg/L & Gerador de Churrasco)
+  // =========================================================================
+
+  _openCompareModal() {
+    this._dom.compareResult.hidden = true;
+    this._dom.compareResult.replaceChildren();
+    this._dom.compareModal.hidden = false;
+    this._dom.cmpAPrice.focus();
+  }
+
+  _handleCompareSubmit(event) {
+    event.preventDefault();
+    try {
+      const comparison = UnitPriceComparator.compare([
+        {
+          label: 'Opção A',
+          price: this._dom.cmpAPrice.value,
+          quantity: this._dom.cmpAQty.value,
+          unit: this._dom.cmpAUnit.value
+        },
+        {
+          label: 'Opção B',
+          price: this._dom.cmpBPrice.value,
+          quantity: this._dom.cmpBQty.value,
+          unit: this._dom.cmpBUnit.value
+        }
+      ]);
+
+      const container = this._dom.compareResult;
+      container.replaceChildren();
+
+      const headline = document.createElement('strong');
+      headline.className = 'price-value';
+      headline.textContent = comparison.savingsPercent > 0
+        ? `Melhor escolha: ${comparison.bestOption.label} (${formatCurrency(comparison.bestOption.unitPrice)}/${comparison.baseUnitLabel}) — economia de ${comparison.savingsPercent}%`
+        : `Empate técnico: ambas custam ${formatCurrency(comparison.bestOption.unitPrice)}/${comparison.baseUnitLabel}`;
+
+      container.appendChild(headline);
+
+      comparison.results.forEach((entry) => {
+        const line = document.createElement('span');
+        line.className = 'price-value';
+        line.textContent = `${entry.isBest ? '✅ ' : '• '}${entry.label}: ${formatCurrency(entry.unitPrice)}/${comparison.baseUnitLabel} (${formatCurrency(entry.price)} por ${formatQuantity(entry.quantity)} ${entry.unit})`;
+        container.appendChild(line);
+      });
+
+      container.hidden = false;
+    } catch (error) {
+      this.showToast(error.message || 'Verifique os valores para comparação.', 'error');
+    }
+  }
+
+  _openBbqModal() {
+    const savedBbq = this._activeListMeta?.metadata?.bbq || {};
+    this._dom.bbqAdults.value = String(savedBbq.adults || savedBbq.payers || 6);
+    this._dom.bbqChildren.value = String(savedBbq.children ?? 2);
+    this._dom.bbqDrinkers.value = String(savedBbq.drinkers ?? 4);
+    this._dom.bbqHours.value = String(savedBbq.durationHours ?? 4);
+
+    const totals = this._list.getTotals();
+    const payers = Number(this._dom.bbqAdults.value) || 1;
+    if (totals.grandTotal > 0) {
+      const split = BbqCalculator.calculateSplit(totals.grandTotal, payers);
+      this._dom.bbqSplitPreview.textContent = `Rateio atual (${split.payers} pagantes): ${formatCurrency(split.perPerson)} por pessoa sobre ${formatCurrency(split.totalAmount)}.`;
+      this._dom.bbqSplitPreview.hidden = false;
+    } else {
+      this._dom.bbqSplitPreview.hidden = true;
+    }
+
+    this._dom.bbqModal.hidden = false;
+    this._dom.bbqAdults.focus();
+  }
+
+  async _handleBbqUpdatePayers() {
+    if (!this._permissions.canEditSettings) {
+      this.showToast('Apenas proprietários e administradores podem atualizar o rateio.', 'warning');
+      return;
+    }
+    try {
+      const adults = Math.floor(Number(this._dom.bbqAdults.value));
+      const split = BbqCalculator.calculateSplit(this._list.getTotals().grandTotal, adults);
+      const nextMetadata = {
+        ...(this._activeListMeta.metadata || {}),
+        bbq: {
+          ...(this._activeListMeta.metadata?.bbq || {}),
+          adults,
+          payers: split.payers
+        }
+      };
+      await this._repo.updateList(this._activeListMeta.id, { metadata: nextMetadata });
+      this._activeListMeta.metadata = nextMetadata;
+      this._list.setMetadata(nextMetadata);
+      this._closeModal(this._dom.bbqModal);
+      this.render();
+      this.showToast(`Rateio atualizado para ${split.payers} pagantes (${formatCurrency(split.perPerson)}/pessoa).`, 'success');
+    } catch (error) {
+      this.showToast(error.message || 'Erro ao atualizar rateio.', 'error');
+    }
+  }
+
+  async _handleBbqGenerate(event) {
+    event.preventDefault();
+    if (!this._permissions.canEditItems) {
+      this.showToast('Modo somente leitura: você não tem permissão para gerar itens.', 'warning');
+      return;
+    }
+
+    try {
+      const plan = BbqCalculator.calculate({
+        adults: this._dom.bbqAdults.value,
+        children: this._dom.bbqChildren.value,
+        drinkers: this._dom.bbqDrinkers.value,
+        durationHours: this._dom.bbqHours.value
+      });
+
+      const nextMetadata = {
+        ...(this._activeListMeta.metadata || {}),
+        bbq: {
+          adults: plan.summary.adults,
+          children: plan.summary.children,
+          drinkers: plan.summary.drinkers,
+          payers: plan.summary.payers,
+          durationHours: Number(this._dom.bbqHours.value) || 4
+        }
+      };
+
+      if (this._permissions.canEditSettings) {
+        await this._repo.updateList(this._activeListMeta.id, { metadata: nextMetadata });
+        this._activeListMeta.metadata = nextMetadata;
+        this._list.setMetadata(nextMetadata);
+      }
+
+      for (const itemData of plan.items) {
+        const created = this._list.addItem(itemData);
+        const persisted = await this._repo.addListItem(this._activeListMeta.id, created);
+        if (persisted && persisted.id !== created.id) {
+          this._list.removeItem(created.id);
+          this._list.addItem(persisted);
+        }
+      }
+
+      this._closeModal(this._dom.bbqModal);
+      this.render();
+      this.showToast(
+        `${plan.items.length} itens de churrasco gerados (${plan.summary.totalMeatKg} kg de carnes para ${plan.summary.totalPeople} pessoas).`,
+        'success'
+      );
+    } catch (error) {
+      this.showToast(error.message || 'Erro ao gerar itens do churrasco.', 'error');
+    }
+  }
+
+  // =========================================================================
+  // Inteligência (Radar "Perto de mim" + Busca Referência Online / EAN)
+  // =========================================================================
+
+  _openNearbyModal() {
+    const strategy = this._list.strategy;
+    this._dom.nearbySubtitle.textContent = `Buscando estabelecimentos próximos para sua lista de ${strategy.label}.`;
+    this._dom.nearbyResults.replaceChildren();
+    this._dom.nearbyResults.hidden = true;
+    this._dom.nearbyModal.hidden = false;
+    this._dom.nearbySearchBtn.focus();
+  }
+
+  async _handleNearbySearch() {
+    try {
+      this._dom.nearbySearchBtn.disabled = true;
+      this._dom.nearbySearchBtn.textContent = 'Buscando estabelecimentos...';
+
+      const result = await this._intelligence.findNearbyPlaces({
+        listType: this._list.listType
+      });
+
+      const container = this._dom.nearbyResults;
+      container.replaceChildren();
+
+      if (!result.ok) {
+        const msg = document.createElement('p');
+        msg.className = 'modal-empty';
+        msg.textContent = result.message || 'Não foi possível localizar estabelecimentos.';
+        container.appendChild(msg);
+        container.hidden = false;
+        return;
+      }
+
+      if (result.places.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'modal-empty';
+        empty.textContent = 'Nenhum estabelecimento encontrado num raio de 3 km para esta região.';
+        container.appendChild(empty);
+        container.hidden = false;
+        return;
+      }
+
+      result.places.forEach((place) => {
+        const card = document.createElement('div');
+        card.className = 'nearby-card';
+
+        const top = document.createElement('div');
+        top.className = 'nearby-card-top';
+
+        const name = document.createElement('strong');
+        name.textContent = place.name;
+        top.appendChild(name);
+
+        if (typeof place.openNow === 'boolean') {
+          const badge = document.createElement('span');
+          badge.className = place.openNow ? 'open-badge' : 'open-badge is-closed';
+          badge.textContent = place.openNow ? 'Aberto agora' : 'Fechado';
+          top.appendChild(badge);
+        }
+
+        const addr = document.createElement('span');
+        addr.className = 'nearby-card-address';
+        addr.textContent = place.address || 'Localização aproximada';
+
+        const link = document.createElement('a');
+        link.className = 'external-link';
+        link.href = buildSafeMapsUrl(place);
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'Abrir no Google Maps ↗';
+
+        card.append(top, addr, link);
+        container.appendChild(card);
+      });
+
+      container.hidden = false;
+    } catch (error) {
+      this.showToast(error.message || 'Erro ao buscar locais próximos.', 'error');
+    } finally {
+      this._dom.nearbySearchBtn.disabled = false;
+      this._dom.nearbySearchBtn.textContent = 'Localizar estabelecimentos próximos';
+    }
+  }
+
+  _openLookupModal(target = 'add') {
+    this._lookupTarget = target === 'edit' ? 'edit' : 'add';
+    const currentText = this._lookupTarget === 'edit'
+      ? this._dom.editDesc.value.trim()
+      : this._dom.descInput.value.trim();
+
+    this._dom.lookupInput.value = currentText;
+    this._dom.lookupResults.replaceChildren();
+    this._dom.lookupResults.hidden = true;
+    this._dom.lookupModal.hidden = false;
+    this._dom.lookupInput.focus();
+  }
+
+  _applyLookupData({ name, qty, unit, price }) {
+    const isEdit = this._lookupTarget === 'edit';
+    const descEl = isEdit ? this._dom.editDesc : this._dom.descInput;
+    const qtdEl = isEdit ? this._dom.editQtd : this._dom.qtdInput;
+    const unitEl = isEdit ? this._dom.editUnit : this._dom.unitSelect;
+    const priceEl = isEdit ? this._dom.editPrice : this._dom.priceInput;
+
+    if (name) descEl.value = name;
+    if (Number.isFinite(qty) && qty > 0) qtdEl.value = String(qty);
+    if (unit && this._list.strategy.units.includes(unit)) unitEl.value = unit;
+    if (Number.isFinite(price) && price > 0 && this._list.strategy.showPrices) {
+      priceEl.value = String(price);
+    }
+
+    this._closeModal(this._dom.lookupModal);
+    this.showToast('Dados aplicados ao formulário.', 'success');
+  }
+
+  async _handleLookupSubmit(event) {
+    event.preventDefault();
+    const query = this._dom.lookupInput.value.trim();
+    if (!query) {
+      this.showToast('Digite um nome de produto ou código EAN.', 'warning');
+      return;
+    }
+
+    try {
+      this._dom.lookupSubmitBtn.disabled = true;
+      this._dom.lookupSubmitBtn.textContent = 'Buscando...';
+
+      const res = await this._intelligence.smartLookup(query);
+      const container = this._dom.lookupResults;
+      container.replaceChildren();
+
+      if (!res.ok) {
+        const msg = document.createElement('p');
+        msg.className = 'modal-empty';
+        msg.textContent = res.message || 'Não foi possível concluir a busca.';
+        container.appendChild(msg);
+        container.hidden = false;
+        return;
+      }
+
+      if (res.mode === 'ean') {
+        if (!res.found || !res.product) {
+          const empty = document.createElement('p');
+          empty.className = 'modal-empty';
+          empty.textContent = `Nenhum produto encontrado para o código EAN ${res.ean}.`;
+          container.appendChild(empty);
+          container.hidden = false;
+          return;
+        }
+
+        const card = document.createElement('div');
+        card.className = 'lookup-offer-row';
+
+        const title = document.createElement('strong');
+        title.textContent = res.product.name;
+
+        const meta = document.createElement('span');
+        meta.className = 'nearby-card-address';
+        meta.textContent = `Sugestão: ${res.product.suggestedQty} ${res.product.suggestedUnit}${res.product.quantityLabel ? ` (${res.product.quantityLabel})` : ''}`;
+
+        const applyBtn = document.createElement('button');
+        applyBtn.type = 'button';
+        applyBtn.className = 'btn-primary btn-sm';
+        applyBtn.textContent = 'Preencher no item';
+        applyBtn.addEventListener('click', () => {
+          this._applyLookupData({
+            name: res.product.name,
+            qty: res.product.suggestedQty,
+            unit: res.product.suggestedUnit
+          });
+        });
+
+        card.append(title, meta, applyBtn);
+        container.appendChild(card);
+        container.hidden = false;
+        return;
+      }
+
+      // Modo busca de preços / ofertas (Mercado Livre)
+      if (!res.items || res.items.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'modal-empty';
+        empty.textContent = 'Nenhuma oferta de referência encontrada para este termo.';
+        container.appendChild(empty);
+        container.hidden = false;
+        return;
+      }
+
+      if (res.priceRange) {
+        const rangeBox = document.createElement('div');
+        rangeBox.className = 'info-box info-box-accent';
+
+        const rangeText = document.createElement('span');
+        rangeText.className = 'price-value';
+        rangeText.textContent = `Faixa de referência: ${formatCurrency(res.priceRange.min)} a ${formatCurrency(res.priceRange.max)} (média ${formatCurrency(res.priceRange.avg)})`;
+
+        rangeBox.appendChild(rangeText);
+
+        if (this._list.strategy.showPrices) {
+          const applyAvgBtn = document.createElement('button');
+          applyAvgBtn.type = 'button';
+          applyAvgBtn.className = 'btn-primary btn-sm';
+          applyAvgBtn.textContent = `Usar preço médio (${formatCurrency(res.priceRange.avg)})`;
+          applyAvgBtn.addEventListener('click', () => {
+            this._applyLookupData({ price: res.priceRange.avg });
+          });
+          rangeBox.appendChild(applyAvgBtn);
+        }
+
+        container.appendChild(rangeBox);
+      }
+
+      res.items.forEach((offer) => {
+        const row = document.createElement('div');
+        row.className = 'lookup-offer-row';
+
+        const top = document.createElement('div');
+        top.className = 'lookup-offer-top';
+
+        const title = document.createElement('strong');
+        title.textContent = offer.title;
+
+        const price = document.createElement('span');
+        price.className = 'item-subtotal price-value';
+        price.textContent = formatCurrency(offer.price);
+
+        top.append(title, price);
+        row.appendChild(top);
+
+        const safeLink = sanitizeHttpsUrl(offer.permalink);
+        if (safeLink) {
+          const anchor = document.createElement('a');
+          anchor.className = 'external-link';
+          anchor.href = safeLink;
+          anchor.target = '_blank';
+          anchor.rel = 'noopener noreferrer';
+          anchor.textContent = 'Ver referência ↗';
+          row.appendChild(anchor);
+        }
+
+        container.appendChild(row);
+      });
+
+      container.hidden = false;
+    } catch (error) {
+      this.showToast(error.message || 'Erro ao buscar referência online.', 'error');
+    } finally {
+      this._dom.lookupSubmitBtn.disabled = false;
+      this._dom.lookupSubmitBtn.textContent = 'Buscar';
     }
   }
 
@@ -1362,8 +1931,9 @@ export class ChecklistUI {
   }
 
   _renderHeaderAndPermissions() {
+    const strategy = this._list.strategy;
     const listName = this._activeListMeta ? this._activeListMeta.name : 'Mercado Checklist';
-    this._dom.activeListTitle.textContent = listName;
+    this._dom.activeListTitle.textContent = `${strategy.icon} ${listName}`;
 
     this._dom.activeRoleBadge.textContent = this._permissions.label;
     this._dom.activeRoleBadge.className = `role-badge role-${this._permissions.role}`;
@@ -1372,55 +1942,64 @@ export class ChecklistUI {
     this._dom.readonlyBanner.hidden = !isReadOnly;
     this._dom.addSection.hidden = isReadOnly;
 
-    this._dom.budgetBtn.hidden = !this._permissions.canEditSettings;
+    this._dom.budgetSection.hidden = !strategy.showBudget;
+    this._dom.budgetBtn.hidden = !this._permissions.canEditSettings || !strategy.showBudget;
     this._dom.clearDoneBtn.hidden = !this._permissions.canEditItems;
     this._dom.clearAllBtn.hidden = !this._permissions.canEditSettings;
   }
 
   _renderSummary() {
-    const totals = this._list.getTotals();
+    const summary = this._list.getSummary();
+    const [card1, card2, card3] = summary.cards;
+    const strategy = this._list.strategy;
 
-    this._dom.headerSubtitle.textContent = totals.totalCount === 0
-      ? 'Organize suas compras em tempo real'
-      : `${totals.doneCount} de ${totals.totalCount} ${totals.totalCount === 1 ? 'item' : 'itens'} no carrinho`;
+    this._dom.headerSubtitle.textContent = summary.totalCount === 0
+      ? `Lista de ${strategy.label} • pronta para preencher`
+      : `${summary.doneCount} de ${summary.totalCount} ${summary.totalCount === 1 ? 'item' : 'itens'} (${strategy.doneFilterLabel.toLowerCase()})`;
 
-    this._dom.totalInCart.textContent = formatCurrency(totals.inCartTotal);
-    this._dom.totalRemaining.textContent = formatCurrency(totals.remainingTotal);
-    this._dom.totalGrand.textContent = formatCurrency(totals.grandTotal);
+    this._dom.summaryLabel1.textContent = card1.label;
+    this._dom.summaryLabel2.textContent = card2.label;
+    this._dom.summaryLabel3.textContent = card3.label;
 
-    this._dom.countInCart.textContent = `${totals.doneCount} ${totals.doneCount === 1 ? 'item' : 'itens'}`;
-    this._dom.countRemaining.textContent = `${totals.pendingCount} ${totals.pendingCount === 1 ? 'item' : 'itens'}`;
-    this._dom.countTotal.textContent = `${totals.totalCount} ${totals.totalCount === 1 ? 'item' : 'itens'}`;
+    this._dom.totalInCart.textContent = card1.value;
+    this._dom.totalRemaining.textContent = card2.value;
+    this._dom.totalGrand.textContent = card3.value;
 
-    if (!totals.budget) {
-      this._dom.budgetText.textContent = 'Nenhum orçamento definido';
-      this._dom.budgetBtn.textContent = 'Definir orçamento';
-      this._dom.budgetBarWrap.hidden = true;
-    } else {
-      const clampedPercent = Math.min(totals.budgetUsagePercent, 100);
-      const roundedPercent = Math.round(totals.budgetUsagePercent);
-      const balance = totals.budgetBalance;
+    this._dom.countInCart.textContent = card1.countLabel;
+    this._dom.countRemaining.textContent = card2.countLabel;
+    this._dom.countTotal.textContent = card3.countLabel;
 
-      const statusLabel = balance >= 0
-        ? `Restam ${formatCurrency(balance)}`
-        : `Excedeu ${formatCurrency(Math.abs(balance))}`;
+    if (summary.showBudget) {
+      if (!summary.budget) {
+        this._dom.budgetText.textContent = 'Nenhum orçamento definido';
+        this._dom.budgetBtn.textContent = 'Definir orçamento';
+        this._dom.budgetBarWrap.hidden = true;
+      } else {
+        const clampedPercent = Math.min(summary.budgetUsagePercent, 100);
+        const roundedPercent = Math.round(summary.budgetUsagePercent);
+        const balance = summary.budgetBalance;
 
-      this._dom.budgetText.textContent = `Orçamento: ${formatCurrency(totals.budget)} • ${statusLabel} (${roundedPercent}%)`;
-      this._dom.budgetBtn.textContent = 'Alterar';
-      this._dom.budgetBarWrap.hidden = false;
+        const statusLabel = balance >= 0
+          ? `Restam ${formatCurrency(balance)}`
+          : `Excedeu ${formatCurrency(Math.abs(balance))}`;
 
-      this._dom.budgetBarFill.style.width = `${clampedPercent}%`;
-      this._dom.budgetBarFill.className = 'budget-bar-fill';
+        this._dom.budgetText.textContent = `Orçamento: ${formatCurrency(summary.budget)} • ${statusLabel} (${roundedPercent}%)`;
+        this._dom.budgetBtn.textContent = 'Alterar';
+        this._dom.budgetBarWrap.hidden = false;
 
-      if (totals.budgetUsagePercent > 100) {
-        this._dom.budgetBarFill.classList.add('budget-over');
-      } else if (totals.budgetUsagePercent >= 80) {
-        this._dom.budgetBarFill.classList.add('budget-warn');
+        this._dom.budgetBarFill.style.width = `${clampedPercent}%`;
+        this._dom.budgetBarFill.className = 'budget-bar-fill';
+
+        if (summary.budgetUsagePercent > 100) {
+          this._dom.budgetBarFill.classList.add('budget-over');
+        } else if (summary.budgetUsagePercent >= 80) {
+          this._dom.budgetBarFill.classList.add('budget-warn');
+        }
       }
     }
 
-    this._dom.clearDoneBtn.disabled = totals.doneCount === 0;
-    this._dom.clearAllBtn.disabled = totals.totalCount === 0;
+    this._dom.clearDoneBtn.disabled = summary.doneCount === 0;
+    this._dom.clearAllBtn.disabled = summary.totalCount === 0;
   }
 
   _renderFilters() {
@@ -1532,20 +2111,44 @@ export class ChecklistUI {
     const meta = document.createElement('div');
     meta.className = 'item-meta';
 
+    const showPrices = this._list.strategy.showPrices;
     const qtyAndPrice = document.createElement('span');
-    qtyAndPrice.textContent = `${formatQuantity(item.qtd)} ${item.unit} × ${formatCurrency(item.price)}`;
+    qtyAndPrice.className = 'price-value';
 
-    const subtotal = document.createElement('strong');
-    subtotal.className = 'item-subtotal';
-    subtotal.textContent = formatCurrency(item.subtotal);
+    if (showPrices) {
+      qtyAndPrice.textContent = `${formatQuantity(item.qtd)} ${item.unit} × ${formatCurrency(item.price)}`;
+      const subtotal = document.createElement('strong');
+      subtotal.className = 'item-subtotal price-value';
+      subtotal.textContent = formatCurrency(item.subtotal);
+      meta.append(qtyAndPrice, subtotal);
 
-    meta.append(qtyAndPrice, subtotal);
+      if (item.price === 0) {
+        const noPriceBadge = document.createElement('span');
+        noPriceBadge.className = 'no-price-badge';
+        noPriceBadge.textContent = 'Sem preço';
+        meta.appendChild(noPriceBadge);
+      }
 
-    if (item.price === 0) {
-      const noPriceBadge = document.createElement('span');
-      noPriceBadge.className = 'no-price-badge';
-      noPriceBadge.textContent = 'Sem preço';
-      meta.appendChild(noPriceBadge);
+      const history = item.priceHistory;
+      if (history.length > 0 && item.price > 0) {
+        const refEntry = history.length >= 2 ? history[history.length - 2] : history[0];
+        if (refEntry && refEntry.price > 0) {
+          const histBadge = document.createElement('span');
+          const diff = item.price - refEntry.price;
+          if (Math.abs(diff) >= 0.01) {
+            const pct = Math.round((diff / refEntry.price) * 100);
+            histBadge.className = `price-history-badge price-value ${diff > 0 ? 'price-up' : 'price-down'}`;
+            histBadge.textContent = `${diff > 0 ? '+' : ''}${pct}% vs ${formatCurrency(refEntry.price)}`;
+          } else {
+            histBadge.className = 'price-history-badge price-value';
+            histBadge.textContent = `Último: ${formatCurrency(refEntry.price)}`;
+          }
+          meta.appendChild(histBadge);
+        }
+      }
+    } else {
+      qtyAndPrice.textContent = `${formatQuantity(item.qtd)} ${item.unit}`;
+      meta.appendChild(qtyAndPrice);
     }
 
     info.append(topRow, meta);

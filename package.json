@@ -10,7 +10,7 @@
     "dev": "npm run build:env && npx serve www",
     "cap:sync": "npm run build && npx cap sync android",
     "cap:android": "npx cap open android",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test tests/*.test.js"
   },
   "keywords": [
     "checklist",

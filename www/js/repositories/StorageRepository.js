@@ -1,5 +1,6 @@
 import { ShoppingItem } from '../models/ShoppingItem.js';
 import { ListPermissions } from '../models/ListPermissions.js';
+import { DEFAULT_LIST_TYPE, normalizeListType } from '../models/ListStrategy.js';
 
 const DEFAULT_ITEMS_KEY = 'mercado_list';
 const DEFAULT_SETTINGS_KEY = 'mercado_settings';
@@ -283,18 +284,26 @@ export class LocalStorageRepository extends StorageRepository {
 
     const stored = this._readJson(this._listsKey);
     if (stored.ok && Array.isArray(stored.value) && stored.value.length > 0) {
-      this._memoryLists = stored.value.map((list) => ({
-        id: typeof list.id === 'string' && list.id ? list.id : generateLocalId('list'),
-        name: typeof list.name === 'string' && list.name.trim() ? list.name.trim() : 'Compras do Mês',
-        budget: Number.isFinite(Number(list.budget)) && Number(list.budget) > 0 ? Number(list.budget) : null,
-        role: ListPermissions.normalizeRole(list.role || 'owner'),
-        isShared: Boolean(list.isShared),
-        ownerId: list.ownerId || 'local-user',
-        createdAt: list.createdAt || new Date().toISOString(),
-        items: Array.isArray(list.items)
-          ? list.items.map((raw) => ShoppingItem.fromRaw(raw)).filter(Boolean).map((i) => i.toJSON())
-          : []
-      }));
+      this._memoryLists = stored.value.map((list) => {
+        const listType = normalizeListType(list.listType || list.list_type || DEFAULT_LIST_TYPE);
+        const metadata = list.metadata && typeof list.metadata === 'object' && !Array.isArray(list.metadata)
+          ? { ...list.metadata }
+          : {};
+        return {
+          id: typeof list.id === 'string' && list.id ? list.id : generateLocalId('list'),
+          name: typeof list.name === 'string' && list.name.trim() ? list.name.trim() : 'Compras do Mês',
+          listType,
+          metadata,
+          budget: Number.isFinite(Number(list.budget)) && Number(list.budget) > 0 ? Number(list.budget) : null,
+          role: ListPermissions.normalizeRole(list.role || 'owner'),
+          isShared: Boolean(list.isShared),
+          ownerId: list.ownerId || 'local-user',
+          createdAt: list.createdAt || new Date().toISOString(),
+          items: Array.isArray(list.items)
+            ? list.items.map((raw) => ShoppingItem.fromRaw(raw, listType)).filter(Boolean).map((i) => i.toJSON())
+            : []
+        };
+      });
       return { lists: this._memoryLists, migrated: false, recoveredFromError: false };
     }
 
@@ -304,6 +313,8 @@ export class LocalStorageRepository extends StorageRepository {
     const defaultList = {
       id: generateLocalId('list'),
       name: 'Compras do Mês',
+      listType: DEFAULT_LIST_TYPE,
+      metadata: {},
       budget: settings.budget,
       role: 'owner',
       isShared: false,
@@ -331,6 +342,8 @@ export class LocalStorageRepository extends StorageRepository {
     return {
       id: list.id,
       name: list.name,
+      listType: normalizeListType(list.listType || DEFAULT_LIST_TYPE),
+      metadata: list.metadata && typeof list.metadata === 'object' ? { ...list.metadata } : {},
       budget: list.budget,
       role: list.role,
       isShared: list.isShared,
@@ -345,7 +358,7 @@ export class LocalStorageRepository extends StorageRepository {
     return lists.map((list) => this._toListSummary(list));
   }
 
-  async createList({ name, budget = null }) {
+  async createList({ name, budget = null, listType = DEFAULT_LIST_TYPE, metadata = {} }) {
     const cleanName = typeof name === 'string' ? name.trim() : '';
     if (!cleanName) {
       throw new Error('Informe um nome válido para a nova lista.');
@@ -359,10 +372,17 @@ export class LocalStorageRepository extends StorageRepository {
       throw new Error('O orçamento inicial não pode ser negativo.');
     }
 
+    const normalizedType = normalizeListType(listType);
+    const safeMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+      ? { ...metadata }
+      : {};
+
     const { lists } = this._ensureListsStore();
     const created = {
       id: generateLocalId('list'),
       name: cleanName,
+      listType: normalizedType,
+      metadata: safeMetadata,
       budget: numericBudget && numericBudget > 0 ? numericBudget : null,
       role: 'owner',
       isShared: false,
@@ -387,6 +407,14 @@ export class LocalStorageRepository extends StorageRepository {
       const cleanName = typeof changes.name === 'string' ? changes.name.trim() : '';
       if (!cleanName) throw new Error('O nome da lista não pode ficar vazio.');
       target.name = cleanName;
+    }
+
+    if (changes.listType !== undefined) {
+      target.listType = normalizeListType(changes.listType);
+    }
+
+    if (changes.metadata !== undefined && changes.metadata && typeof changes.metadata === 'object' && !Array.isArray(changes.metadata)) {
+      target.metadata = { ...(target.metadata || {}), ...changes.metadata };
     }
 
     if (changes.budget !== undefined) {
@@ -424,9 +452,10 @@ export class LocalStorageRepository extends StorageRepository {
   async loadListItems(listId) {
     const { lists, migrated, recoveredFromError } = this._ensureListsStore();
     const target = lists.find((l) => l.id === listId) || lists[0];
+    const listType = normalizeListType(target.listType || DEFAULT_LIST_TYPE);
 
     const items = (target.items || [])
-      .map((raw) => ShoppingItem.fromRaw(raw))
+      .map((raw) => ShoppingItem.fromRaw(raw, listType))
       .filter(Boolean);
 
     return { items, migrated, recoveredFromError };
@@ -437,10 +466,13 @@ export class LocalStorageRepository extends StorageRepository {
     const target = lists.find((l) => l.id === listId);
     if (!target) throw new Error('Lista não encontrada.');
 
-    const serialized = item instanceof ShoppingItem ? item.toJSON() : new ShoppingItem(item).toJSON();
+    const listType = normalizeListType(target.listType || DEFAULT_LIST_TYPE);
+    const serialized = item instanceof ShoppingItem
+      ? item.toJSON()
+      : new ShoppingItem(item, listType).toJSON();
     target.items.push(serialized);
     this._persistListsStore();
-    return ShoppingItem.fromRaw(serialized);
+    return ShoppingItem.fromRaw(serialized, listType);
   }
 
   async updateListItem(listId, item) {
@@ -448,13 +480,14 @@ export class LocalStorageRepository extends StorageRepository {
     const target = lists.find((l) => l.id === listId);
     if (!target) throw new Error('Lista não encontrada.');
 
+    const listType = normalizeListType(target.listType || DEFAULT_LIST_TYPE);
     const serialized = item instanceof ShoppingItem ? item.toJSON() : item;
     const idx = target.items.findIndex((i) => i.id === serialized.id);
     if (idx === -1) throw new Error('Item não encontrado.');
 
     target.items[idx] = serialized;
     this._persistListsStore();
-    return ShoppingItem.fromRaw(serialized);
+    return ShoppingItem.fromRaw(serialized, listType);
   }
 
   async removeListItem(listId, itemId) {

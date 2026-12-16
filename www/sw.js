@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mercado-checklist-v2.4.0';
+const CACHE_NAME = 'mercado-checklist-v2.6.0';
 
 const PRECACHE_ASSETS = [
   './',
@@ -12,7 +12,12 @@ const PRECACHE_ASSETS = [
   './js/config/runtimeConfig.js',
   './js/models/ShoppingItem.js',
   './js/models/ShoppingList.js',
+  './js/models/ListStrategy.js',
   './js/models/ListPermissions.js',
+  './js/services/UnitPriceComparator.js',
+  './js/services/BbqCalculator.js',
+  './js/services/WakeLockService.js',
+  './js/services/IntelligenceService.js',
   './js/repositories/StorageRepository.js',
   './js/repositories/SupabaseRepository.js',
   './js/adapters/ExportAdapter.js',
