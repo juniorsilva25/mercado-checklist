@@ -134,14 +134,11 @@ export class IntelligenceService {
   }
 
   /**
-   * Obtém a localização do navegador já arredondada para 2 casas decimais (~1,1 km, LGPD).
+   * Executa uma chamada isolada a `navigator.geolocation.getCurrentPosition`.
+   * @param {PositionOptions} geoOptions
    * @returns {Promise<{ lat: number, lng: number }>}
    */
-  getCurrentCoordinates() {
-    if (!this._geo || typeof this._geo.getCurrentPosition !== 'function') {
-      return Promise.reject(new Error('Geolocalização não suportada neste dispositivo/navegador.'));
-    }
-
+  _requestPosition(geoOptions) {
     return new Promise((resolve, reject) => {
       this._geo.getCurrentPosition(
         (position) => {
@@ -154,15 +151,51 @@ export class IntelligenceService {
             reject(error);
           }
         },
-        (error) => {
-          const message = error && error.code === 1
-            ? 'Permissão de localização negada. Ative o GPS nas configurações do navegador.'
-            : 'Não foi possível obter sua localização agora.';
-          reject(new Error(message));
-        },
-        { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 }
+        (error) => reject(error),
+        geoOptions
       );
     });
+  }
+
+  /**
+   * Obtém a localização do navegador já arredondada para 2 casas decimais (~1,1 km, LGPD).
+   * Tenta primeiro com alta precisão (`enableHighAccuracy: true`); em caso de
+   * posição indisponível (`code === 2`) ou timeout (`code === 3`), faz fallback
+   * automático para `enableHighAccuracy: false` e `maximumAge: 60000` (Wi-Fi/IP).
+   * @returns {Promise<{ lat: number, lng: number }>}
+   */
+  async getCurrentCoordinates() {
+    if (!this._geo || typeof this._geo.getCurrentPosition !== 'function') {
+      throw new Error('Geolocalização não suportada neste dispositivo/navegador.');
+    }
+
+    try {
+      return await this._requestPosition({
+        enableHighAccuracy: true,
+        timeout: 6000,
+        maximumAge: 0
+      });
+    } catch (firstError) {
+      if (firstError && (firstError.code === 2 || firstError.code === 3)) {
+        try {
+          return await this._requestPosition({
+            enableHighAccuracy: false,
+            timeout: 10000,
+            maximumAge: 60000
+          });
+        } catch (fallbackError) {
+          const message = fallbackError && fallbackError.code === 1
+            ? 'Permissão de localização negada. Ative o GPS nas configurações do navegador.'
+            : 'Não foi possível obter sua localização agora.';
+          throw new Error(message);
+        }
+      }
+
+      const message = firstError && firstError.code === 1
+        ? 'Permissão de localização negada. Ative o GPS nas configurações do navegador.'
+        : 'Não foi possível obter sua localização agora.';
+      throw new Error(message);
+    }
   }
 
   /**

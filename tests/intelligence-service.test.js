@@ -136,6 +136,33 @@ describe('IntelligenceService — Fallback Offline/Não Autenticado, Cache e Con
     assert.equal(searchRes.items[1].permalink, null);
   });
 
+  it('faz fallback automático de geolocalização (highAccuracy -> Wi-Fi/IP) em erro code 2/3', async () => {
+    const attempts = [];
+    const fallbackGeo = {
+      getCurrentPosition(success, error, opts) {
+        attempts.push(opts);
+        if (opts.enableHighAccuracy) {
+          error({ code: 3, message: 'Timeout' });
+          return;
+        }
+        success({ coords: { latitude: -22.906847, longitude: -43.172896 } });
+      }
+    };
+
+    const service = new IntelligenceService({
+      repository: { isAuthenticated: () => true },
+      geolocation: fallbackGeo,
+      isOnline: () => true
+    });
+
+    const coords = await service.getCurrentCoordinates();
+    assert.deepEqual(coords, { lat: -22.91, lng: -43.17 });
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[0].enableHighAccuracy, true);
+    assert.equal(attempts[1].enableHighAccuracy, false);
+    assert.equal(attempts[1].maximumAge, 60000);
+  });
+
   it('SupabaseRepository.invokeIntelligence envia JWT Bearer para /functions/v1/intelligence-gateway', async () => {
     const store = new Map();
     const mockStorage = {
