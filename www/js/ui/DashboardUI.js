@@ -38,6 +38,7 @@ const DASH_ICONS = Object.freeze({
   chart: ['M18 20V10', 'M12 20V4', 'M6 20v-6'],
   open: ['M5 12h14', 'M13 5l7 7-7 7'],
   duplicate: ['M8 8h12v12H8z', 'M4 16H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v1'],
+  importText: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6', 'M12 18v-6', 'M9 15l3-3 3 3'],
   lists: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3 6h.01', 'M3 12h.01', 'M3 18h.01']
 });
 
@@ -80,6 +81,7 @@ export class DashboardUI {
     this._onOpenDrawer = options.onOpenDrawer;
     this._onToggleTheme = options.onToggleTheme;
     this._onNewList = options.onNewList;
+    this._onImportText = options.onImportText || (() => {});
     this._onOpenList = options.onOpenList;
     this._onDuplicateList = options.onDuplicateList;
 
@@ -142,6 +144,16 @@ export class DashboardUI {
     const headerActions = document.createElement('div');
     headerActions.className = 'dashboard-header-actions';
 
+    const importBtn = document.createElement('button');
+    importBtn.type = 'button';
+    importBtn.id = 'btn-dashboard-import-text';
+    importBtn.className = 'btn-secondary btn-with-icon dashboard-import-btn';
+    importBtn.append(
+      createSvgIcon(DASH_ICONS.importText, { size: 16, strokeWidth: 1.8 }),
+      document.createTextNode('Importar texto')
+    );
+    importBtn.addEventListener('click', () => this._onImportText());
+
     const newListBtn = document.createElement('button');
     newListBtn.type = 'button';
     newListBtn.id = 'btn-dashboard-new-list';
@@ -166,7 +178,7 @@ export class DashboardUI {
     themeBtn.appendChild(themeIconSlot);
     themeBtn.addEventListener('click', () => this._onToggleTheme());
 
-    headerActions.append(newListBtn, themeBtn);
+    headerActions.append(importBtn, newListBtn, themeBtn);
     header.append(headerLeft, headerActions);
 
     // 2. Cards de Resumo (KPIs)

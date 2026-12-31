@@ -4,7 +4,7 @@
  * arquivo `.env` local ou das variáveis de ambiente do CI/Vercel (`process.env`).
  *
  * Somente variáveis explicitamente permitidas (públicas) são exportadas para o
- * bundle frontend: SUPABASE_URL e SUPABASE_ANON_KEY.
+ * bundle frontend: SUPABASE_URL, SUPABASE_ANON_KEY e GOOGLE_CLIENT_ID (opcional).
  */
 
 import fs from 'node:fs';
@@ -70,9 +70,11 @@ function main() {
     // Variáveis de ambiente do sistema (Vercel/CI) têm precedência sobre .env local
     const rawUrl = (process.env.SUPABASE_URL ?? dotEnv.SUPABASE_URL ?? '').trim();
     const rawAnonKey = (process.env.SUPABASE_ANON_KEY ?? dotEnv.SUPABASE_ANON_KEY ?? '').trim();
+    const rawGoogleClientId = (process.env.GOOGLE_CLIENT_ID ?? dotEnv.GOOGLE_CLIENT_ID ?? '').trim();
 
     const supabaseUrl = rawUrl.replace(/\/+$/, '');
     const supabaseAnonKey = rawAnonKey;
+    const googleClientId = rawGoogleClientId;
     const isConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
     const fileContent = [
@@ -81,11 +83,13 @@ function main() {
       '',
       `export const supabaseUrl = ${JSON.stringify(supabaseUrl)};`,
       `export const supabaseAnonKey = ${JSON.stringify(supabaseAnonKey)};`,
+      `export const googleClientId = ${JSON.stringify(googleClientId)};`,
       `export const isConfigured = ${JSON.stringify(isConfigured)};`,
       '',
       'export const RUNTIME_CONFIG = Object.freeze({',
       '  supabaseUrl,',
       '  supabaseAnonKey,',
+      '  googleClientId,',
       '  isConfigured',
       '});',
       ''

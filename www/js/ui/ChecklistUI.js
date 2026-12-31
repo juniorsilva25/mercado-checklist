@@ -15,13 +15,15 @@ import { UnitPriceComparator } from '../services/UnitPriceComparator.js';
 import { BbqCalculator } from '../services/BbqCalculator.js';
 import { WakeLockService } from '../services/WakeLockService.js';
 import { IntelligenceService, buildSafeMapsUrl, sanitizeHttpsUrl } from '../services/IntelligenceService.js';
+import { ListTextParserService } from '../services/ListTextParserService.js';
 import { formatCurrency, formatQuantity } from '../utils/formatters.js';
 import { DrawerMenu } from './DrawerMenu.js';
 import { DashboardUI } from './DashboardUI.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ACTIVITY_THROTTLE_MS = 30_000;
-const GOOGLE_AUTH_RESET_TIMEOUT_MS = 8_000;
+const GOOGLE_AUTH_RESET_TIMEOUT_MS = 3_500;
+const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 
 /**
  * Cria um ícone SVG linear vetorial via DOM API (zero innerHTML).
@@ -68,7 +70,8 @@ const UI_ICONS = Object.freeze({
   search: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'M21 21l-4.35-4.35'],
   listEmpty: ['M9 11l3 3L22 4', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11'],
   whatsapp: ['M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z'],
-  pdf: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6', 'M16 13H8', 'M16 17H8', 'M10 9H8']
+  pdf: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6', 'M16 13H8', 'M16 17H8', 'M10 9H8'],
+  importText: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6', 'M12 18v-6', 'M9 15l3-3 3 3']
 });
 
 const CATEGORY_SLUGS = Object.freeze({
@@ -158,6 +161,9 @@ export class ChecklistUI {
     this._dashboard = null;
     this._currentView = 'dashboard';
     this._lookupTarget = 'add';
+    this._importMode = 'create-list';
+    this._importTypeManuallyChanged = false;
+    this._lastImportParse = null;
     this._lastActivityTick = 0;
     this._wakeLock = new WakeLockService({
       onChange: () => this._syncDrawerState()
@@ -202,6 +208,7 @@ export class ChecklistUI {
       onOpenDrawer: () => this._drawer.open(this._dashboard.drawerTriggerBtn),
       onToggleTheme: () => this._applyTheme(this._theme === 'dark' ? 'light' : 'dark', true),
       onNewList: () => this._openNewListCreation(),
+      onImportText: () => this._openImportModal('create-list'),
       onOpenList: (listId) => this._openListFromDashboard(listId),
       onDuplicateList: (listId, listName) => this._handleDuplicateList(listId, listName)
     });
@@ -293,6 +300,9 @@ export class ChecklistUI {
     if (this._dom.iconAddSubmit) {
       this._dom.iconAddSubmit.replaceChildren(createLinearSvgIcon(UI_ICONS.plus, { size: 18, strokeWidth: 2 }));
     }
+    if (this._dom.iconChecklistImport) {
+      this._dom.iconChecklistImport.replaceChildren(createLinearSvgIcon(UI_ICONS.importText, { size: 16, strokeWidth: 1.8 }));
+    }
     if (this._dom.iconClearSearch) {
       this._dom.iconClearSearch.replaceChildren(createLinearSvgIcon(UI_ICONS.close, { size: 15, strokeWidth: 2 }));
     }
@@ -321,6 +331,18 @@ export class ChecklistUI {
         const isAuthVisible = Boolean(this._dom.authScreen && !this._dom.authScreen.hidden);
         if (event?.persisted || isAuthVisible) {
           this._resetAuthLoadingState();
+        }
+      });
+
+      window.addEventListener('focus', () => {
+        const isAuthVisible = Boolean(this._dom.authScreen && !this._dom.authScreen.hidden);
+        if (isAuthVisible && !this._isAuthSubmitting) {
+          const isStuckGoogleBtn = this._isGoogleRedirecting
+            || this._dom.authGoogleBtn?.getAttribute('aria-busy') === 'true'
+            || (this._repo.isCloudConfigured() && Boolean(this._dom.authGoogleBtn?.disabled));
+          if (isStuckGoogleBtn) {
+            this._resetAuthLoadingState();
+          }
         }
       });
 
@@ -412,7 +434,8 @@ export class ChecklistUI {
       this._dom.compareModal,
       this._dom.bbqModal,
       this._dom.nearbyModal,
-      this._dom.lookupModal
+      this._dom.lookupModal,
+      this._dom.importTextModal
     ].forEach((modal) => {
       if (modal && !modal.hidden) this._closeModal(modal);
     });
@@ -479,6 +502,8 @@ export class ChecklistUI {
 
       // Ícones de botões principais
       iconAddSubmit: document.getElementById('icon-add-submit'),
+      checklistImportBtn: document.getElementById('btn-checklist-import'),
+      iconChecklistImport: document.getElementById('icon-checklist-import'),
       iconClearSearch: document.getElementById('icon-clear-search'),
       iconBtnShare: document.getElementById('icon-btn-share'),
       iconBtnPdf: document.getElementById('icon-btn-pdf'),
@@ -585,6 +610,7 @@ export class ChecklistUI {
       authConfigNotice: document.getElementById('auth-config-notice'),
       authOauthSection: document.getElementById('auth-oauth-section'),
       authGoogleBtn: document.getElementById('btn-auth-google'),
+      authPwaHint: document.getElementById('auth-pwa-hint'),
       authForm: document.getElementById('auth-form'),
       authNameGroup: document.getElementById('auth-name-group'),
       authNameInput: document.getElementById('auth-name'),
@@ -640,6 +666,22 @@ export class ChecklistUI {
       lookupResults: document.getElementById('lookup-results'),
       lookupCloseBtn: document.getElementById('btn-lookup-close'),
 
+      // Modal Importar Lista por Texto
+      importTextModal: document.getElementById('import-text-modal'),
+      importModalTitle: document.getElementById('import-modal-title'),
+      importModalSubtitle: document.getElementById('import-modal-subtitle'),
+      importTextForm: document.getElementById('import-text-form'),
+      importNewListFields: document.getElementById('import-new-list-fields'),
+      importListNameInput: document.getElementById('import-list-name'),
+      importListTypeSelect: document.getElementById('import-list-type'),
+      importTextInput: document.getElementById('import-text-input'),
+      importPreviewBox: document.getElementById('import-preview-box'),
+      importPreviewSummary: document.getElementById('import-preview-summary'),
+      importPreviewIgnored: document.getElementById('import-preview-ignored'),
+      importPreviewGroups: document.getElementById('import-preview-groups'),
+      importCancelBtn: document.getElementById('btn-import-cancel'),
+      importSubmitBtn: document.getElementById('btn-import-submit'),
+
       // Toasts
       toastContainer: document.getElementById('toast-container')
     };
@@ -648,8 +690,8 @@ export class ChecklistUI {
   _populateSelects() {
     this._syncStrategyControls(getListStrategy(DEFAULT_LIST_TYPE));
 
-    const typeSelect = this._dom.newListTypeSelect;
-    if (typeSelect) {
+    const typeSelects = [this._dom.newListTypeSelect, this._dom.importListTypeSelect].filter(Boolean);
+    typeSelects.forEach((typeSelect) => {
       typeSelect.replaceChildren();
       getAllListStrategies().forEach((strategy) => {
         const opt = document.createElement('option');
@@ -657,7 +699,7 @@ export class ChecklistUI {
         opt.textContent = strategy.label;
         typeSelect.appendChild(opt);
       });
-    }
+    });
 
     const roleSelect = this._dom.inviteRoleSelect;
     roleSelect.replaceChildren();
@@ -942,6 +984,31 @@ export class ChecklistUI {
       if (event.target === this._dom.lookupModal) this._closeModal(this._dom.lookupModal);
     });
 
+    // Modal Importar Lista por Texto
+    if (this._dom.checklistImportBtn) {
+      this._dom.checklistImportBtn.addEventListener('click', () => this._openImportModal('append-current'));
+    }
+    if (this._dom.importTextInput) {
+      this._dom.importTextInput.addEventListener('input', () => this._updateImportPreview());
+    }
+    if (this._dom.importListTypeSelect) {
+      this._dom.importListTypeSelect.addEventListener('change', () => {
+        this._importTypeManuallyChanged = true;
+        this._updateImportPreview();
+      });
+    }
+    if (this._dom.importTextForm) {
+      this._dom.importTextForm.addEventListener('submit', (event) => this._handleImportSubmit(event));
+    }
+    if (this._dom.importCancelBtn) {
+      this._dom.importCancelBtn.addEventListener('click', () => this._closeModal(this._dom.importTextModal));
+    }
+    if (this._dom.importTextModal) {
+      this._dom.importTextModal.addEventListener('click', (event) => {
+        if (event.target === this._dom.importTextModal) this._closeModal(this._dom.importTextModal);
+      });
+    }
+
     // Escape fecha modais abertos
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
@@ -955,7 +1022,8 @@ export class ChecklistUI {
         this._dom.compareModal,
         this._dom.bbqModal,
         this._dom.nearbyModal,
-        this._dom.lookupModal
+        this._dom.lookupModal,
+        this._dom.importTextModal
       ].forEach((modal) => {
         if (modal && !modal.hidden) this._closeModal(modal);
       });
@@ -2204,6 +2272,7 @@ export class ChecklistUI {
     this._dom.authForgotRow.hidden = !configured || this._authMode !== 'signin';
     this._dom.authInviteBanner.hidden = !this._pendingInviteToken;
     this._dom.authCancelBtn.hidden = configured;
+    this._updateAuthPwaHint();
     this._resetAuthLoadingState();
 
     // Quando o Auth Gate está ativo, oculta completamente a aplicação principal
@@ -2213,6 +2282,150 @@ export class ChecklistUI {
     if (configured) {
       (mode === 'signup' ? this._dom.authNameInput : this._dom.authEmailInput).focus();
     }
+  }
+
+  _isStandalonePwa() {
+    const byMedia = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(display-mode: standalone)').matches;
+    const byIosNavigator = typeof navigator !== 'undefined' && navigator.standalone === true;
+    return Boolean(byMedia || byIosNavigator);
+  }
+
+  _isIosDevice() {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    return /iPad|iPhone|iPod/i.test(ua)
+      || (navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints) > 1);
+  }
+
+  _updateAuthPwaHint() {
+    const hintEl = this._dom.authPwaHint;
+    if (!hintEl) return;
+
+    const googleClientId = typeof this._repo.getGoogleClientId === 'function'
+      ? this._repo.getGoogleClientId()
+      : '';
+    const showIosHint = this._repo.isCloudConfigured()
+      && this._isStandalonePwa()
+      && this._isIosDevice()
+      && !googleClientId;
+
+    if (showIosHint) {
+      hintEl.textContent = 'No ícone da tela inicial (iOS), use E-mail e Senha acima ou abra no navegador Safari para entrar com Google.';
+      hintEl.hidden = false;
+    } else {
+      hintEl.textContent = '';
+      hintEl.hidden = true;
+    }
+  }
+
+  async _createGisNoncePair() {
+    if (typeof crypto === 'undefined' || !crypto.getRandomValues || !crypto.subtle) {
+      return { rawNonce: '', hashedNonce: '' };
+    }
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const rawNonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawNonce));
+    const hashedNonce = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    return { rawNonce, hashedNonce };
+  }
+
+  _loadGoogleIdentityScript() {
+    if (typeof window !== 'undefined' && window.google?.accounts?.id) {
+      return Promise.resolve(window.google.accounts.id);
+    }
+    if (typeof document === 'undefined') {
+      return Promise.reject(new Error('Ambiente sem DOM para carregar Google Identity Services.'));
+    }
+
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${GIS_SCRIPT_URL}"]`);
+      if (existing && window.google?.accounts?.id) {
+        resolve(window.google.accounts.id);
+        return;
+      }
+
+      const script = existing || document.createElement('script');
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('Tempo esgotado ao carregar autenticação Google.'));
+        }
+      }, 6000);
+
+      const finishOk = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (window.google?.accounts?.id) {
+          resolve(window.google.accounts.id);
+        } else {
+          reject(new Error('Serviço de identidade do Google indisponível.'));
+        }
+      };
+
+      const finishErr = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error('Não foi possível carregar o login do Google. Verifique sua conexão.'));
+      };
+
+      script.addEventListener('load', finishOk, { once: true });
+      script.addEventListener('error', finishErr, { once: true });
+
+      if (!existing) {
+        script.src = GIS_SCRIPT_URL;
+        script.async = true;
+        script.defer = true;
+        document.head.appendChild(script);
+      }
+    });
+  }
+
+  async _signInWithGoogleGis(clientId) {
+    const gisId = await this._loadGoogleIdentityScript();
+    const { rawNonce, hashedNonce } = await this._createGisNoncePair();
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finalize = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        fn(value);
+      };
+
+      gisId.initialize({
+        client_id: clientId,
+        nonce: hashedNonce || undefined,
+        ux_mode: 'popup',
+        callback: async (response) => {
+          try {
+            if (!response || !response.credential) {
+              finalize(reject, new Error('Credencial Google não recebida.'));
+              return;
+            }
+            const user = await this._repo.signInWithGoogleIdToken(response.credential, rawNonce || undefined);
+            finalize(resolve, user);
+          } catch (error) {
+            finalize(reject, error);
+          }
+        }
+      });
+
+      gisId.prompt((notification) => {
+        if (!notification) return;
+        const skipped = (typeof notification.isNotDisplayed === 'function' && notification.isNotDisplayed())
+          || (typeof notification.isSkippedMoment === 'function' && notification.isSkippedMoment())
+          || (typeof notification.isDismissedMoment === 'function' && notification.isDismissedMoment());
+        if (skipped) {
+          finalize(resolve, null);
+        }
+      });
+    });
   }
 
   _openAuthModal(mode = 'signin') {
@@ -2227,18 +2440,53 @@ export class ChecklistUI {
 
     if (this._isGoogleRedirecting) return;
 
+    const standalone = this._isStandalonePwa();
+    const googleClientId = typeof this._repo.getGoogleClientId === 'function'
+      ? this._repo.getGoogleClientId()
+      : '';
+
+    // Em PWA standalone no iOS sem GOOGLE_CLIENT_ID configurado, orienta sem travar a tela
+    if (standalone && this._isIosDevice() && !googleClientId) {
+      this._updateAuthPwaHint();
+      this._showAuthFeedback(
+        'No app instalado no iOS, entre com E-mail e Senha acima ou abra no navegador Safari para entrar com Google.',
+        'warning'
+      );
+      this._resetAuthLoadingState();
+      return;
+    }
+
     try {
       this._isGoogleRedirecting = true;
       this._dom.authGoogleBtn.disabled = true;
       this._dom.authGoogleBtn.setAttribute('aria-busy', 'true');
       this._buildGoogleAuthButton('Redirecionando para o Google...');
 
+      // Garante que digitação manual e botão principal permaneçam sempre liberados
       this._clearGoogleAuthResetTimer();
       this._googleAuthResetTimer = setTimeout(() => {
         if (this._isGoogleRedirecting) {
           this._resetAuthLoadingState();
         }
       }, GOOGLE_AUTH_RESET_TIMEOUT_MS);
+
+      if (standalone && googleClientId) {
+        const user = await this._signInWithGoogleGis(googleClientId);
+        this._resetAuthLoadingState();
+
+        if (!user) {
+          return;
+        }
+
+        this.showToast(`Conectado como ${user.fullName}.`, 'success');
+        this._showAppShell();
+        if (this._pendingInviteToken) {
+          await this._redeemPendingInvite();
+        } else {
+          await this._openDashboard();
+        }
+        return;
+      }
 
       await this._repo.signInWithGoogle({ inviteToken: this._pendingInviteToken });
     } catch (error) {
@@ -2395,6 +2643,202 @@ export class ChecklistUI {
       this._isAuthSubmitting = false;
       this._dom.authSubmitBtn.setAttribute('aria-busy', 'false');
       this._dom.authSubmitBtn.disabled = !this._repo.isCloudConfigured();
+    }
+  }
+
+  // =========================================================================
+  // Modal de Importação Automática de Lista por Texto
+  // =========================================================================
+
+  _openImportModal(mode = 'create-list') {
+    this._importMode = mode === 'append-current' ? 'append-current' : 'create-list';
+    this._importTypeManuallyChanged = false;
+    this._lastImportParse = null;
+
+    if (this._importMode === 'append-current' && !this._permissions.canEditItems) {
+      this.showToast('Modo somente leitura: você não tem permissão para importar itens nesta lista.', 'warning');
+      return;
+    }
+
+    const isCreateMode = this._importMode === 'create-list';
+    this._dom.importNewListFields.hidden = !isCreateMode;
+    this._dom.importModalTitle.textContent = isCreateMode
+      ? 'Importar lista por texto'
+      : 'Importar itens para a lista atual';
+    this._dom.importModalSubtitle.textContent = isCreateMode
+      ? 'Cole uma lista do WhatsApp ou itens escritos à mão para criar uma nova lista organizada por categoria.'
+      : `Cole texto do WhatsApp ou itens escritos à mão para adicionar em "${this._activeListMeta?.name || 'Lista atual'}".`;
+
+    this._dom.importListNameInput.value = '';
+    this._dom.importListTypeSelect.value = isCreateMode
+      ? DEFAULT_LIST_TYPE
+      : (this._list.listType || DEFAULT_LIST_TYPE);
+    this._dom.importTextInput.value = '';
+    this._dom.importPreviewBox.hidden = true;
+    this._dom.importPreviewGroups.replaceChildren();
+    this._dom.importSubmitBtn.disabled = true;
+    this._dom.importSubmitBtn.textContent = isCreateMode
+      ? 'Criar lista com itens'
+      : 'Adicionar à lista atual';
+
+    this._dom.importTextModal.hidden = false;
+    this._dom.importTextInput.focus();
+  }
+
+  _updateImportPreview() {
+    const rawText = this._dom.importTextInput.value;
+    const isCreateMode = this._importMode === 'create-list';
+
+    const parseOptions = isCreateMode
+      ? (this._importTypeManuallyChanged ? { listType: this._dom.importListTypeSelect.value } : {})
+      : { listType: this._list.listType || DEFAULT_LIST_TYPE };
+
+    const parsed = ListTextParserService.parse(rawText, parseOptions);
+    this._lastImportParse = parsed;
+
+    if (isCreateMode && !this._importTypeManuallyChanged && parsed.items.length > 0) {
+      this._dom.importListTypeSelect.value = parsed.suggestedListType;
+    }
+
+    const totalItems = parsed.items.length;
+    if (totalItems === 0) {
+      this._dom.importPreviewBox.hidden = true;
+      this._dom.importPreviewGroups.replaceChildren();
+      this._dom.importSubmitBtn.disabled = true;
+      this._dom.importSubmitBtn.textContent = isCreateMode
+        ? 'Criar lista com itens'
+        : 'Adicionar à lista atual';
+      return;
+    }
+
+    // Agrupa itens por categoria preservando ordem de aparição
+    const grouped = new Map();
+    parsed.items.forEach((item) => {
+      if (!grouped.has(item.category)) {
+        grouped.set(item.category, []);
+      }
+      grouped.get(item.category).push(item);
+    });
+
+    const catCount = grouped.size;
+    const activeType = isCreateMode
+      ? this._dom.importListTypeSelect.value
+      : (this._list.listType || DEFAULT_LIST_TYPE);
+    const strategy = getListStrategy(activeType);
+
+    this._dom.importPreviewSummary.textContent = `${totalItems} ${totalItems === 1 ? 'item identificado' : 'itens identificados'} em ${catCount} ${catCount === 1 ? 'categoria' : 'categorias'} (${strategy.label})`;
+
+    if (parsed.ignoredLines.length > 0) {
+      this._dom.importPreviewIgnored.textContent = `${parsed.ignoredLines.length} ${parsed.ignoredLines.length === 1 ? 'linha ignorada' : 'linhas ignoradas'}`;
+      this._dom.importPreviewIgnored.hidden = false;
+    } else {
+      this._dom.importPreviewIgnored.hidden = true;
+    }
+
+    const groupsEl = this._dom.importPreviewGroups;
+    groupsEl.replaceChildren();
+
+    grouped.forEach((items, category) => {
+      const groupWrap = document.createElement('div');
+      groupWrap.className = 'import-preview-group';
+
+      const groupTitle = document.createElement('span');
+      groupTitle.className = 'import-preview-group-title';
+      groupTitle.textContent = `${category} (${items.length})`;
+      groupWrap.appendChild(groupTitle);
+
+      items.forEach((item) => {
+        const row = document.createElement('div');
+        row.className = item.done ? 'import-preview-row is-done' : 'import-preview-row';
+
+        const desc = document.createElement('span');
+        desc.className = 'import-preview-desc';
+        desc.textContent = item.desc;
+
+        const meta = document.createElement('span');
+        meta.className = 'import-preview-meta price-value';
+        const qtyPart = `${formatQuantity(item.qtd)} ${item.unit}`;
+        const pricePart = strategy.showPrices && item.price > 0
+          ? ` × ${formatCurrency(item.price)}`
+          : '';
+        const statusPart = item.done ? ' • concluído' : '';
+        meta.textContent = `${qtyPart}${pricePart}${statusPart}`;
+
+        row.append(desc, meta);
+        groupWrap.appendChild(row);
+      });
+
+      groupsEl.appendChild(groupWrap);
+    });
+
+    this._dom.importPreviewBox.hidden = false;
+    this._dom.importSubmitBtn.disabled = false;
+    this._dom.importSubmitBtn.textContent = isCreateMode
+      ? `Criar lista com ${totalItems} ${totalItems === 1 ? 'item' : 'itens'}`
+      : `Adicionar ${totalItems} ${totalItems === 1 ? 'item' : 'itens'} à lista`;
+  }
+
+  async _handleImportSubmit(event) {
+    event.preventDefault();
+    const isCreateMode = this._importMode === 'create-list';
+    const targetType = isCreateMode
+      ? this._dom.importListTypeSelect.value
+      : (this._list.listType || DEFAULT_LIST_TYPE);
+
+    const parsed = ListTextParserService.parse(this._dom.importTextInput.value, { listType: targetType });
+    if (parsed.items.length === 0) {
+      this.showToast('Cole ao menos um item válido para importar.', 'warning');
+      return;
+    }
+
+    try {
+      this._dom.importSubmitBtn.disabled = true;
+      this._dom.importSubmitBtn.textContent = 'Importando...';
+
+      if (isCreateMode) {
+        const chosenName = this._dom.importListNameInput.value.trim() || parsed.suggestedName;
+        const createdList = await this._repo.createList({
+          name: chosenName,
+          listType: targetType
+        });
+
+        try {
+          await this._repo.addListItemsBatch(createdList.id, parsed.items);
+        } catch (batchErr) {
+          // Limpeza best-effort caso a inserção em lote falhe
+          try {
+            await this._repo.deleteList(createdList.id);
+          } catch {
+            // Ignora erro na limpeza
+          }
+          throw batchErr;
+        }
+
+        this._closeModal(this._dom.importTextModal);
+        await this._reloadListsAndActive(createdList.id);
+        this.showToast(
+          `Lista "${createdList.name}" criada com ${parsed.items.length} ${parsed.items.length === 1 ? 'item' : 'itens'}!`,
+          'success'
+        );
+      } else {
+        if (!this._permissions.canEditItems || !this._activeListMeta) {
+          throw new Error('Sem permissão para adicionar itens nesta lista.');
+        }
+
+        const inserted = await this._repo.addListItemsBatch(this._activeListMeta.id, parsed.items);
+        inserted.forEach((item) => this._list.addItem(item));
+
+        this._closeModal(this._dom.importTextModal);
+        this.render();
+        this.showToast(
+          `${inserted.length} ${inserted.length === 1 ? 'item importado' : 'itens importados'} para "${this._activeListMeta.name}"!`,
+          'success'
+        );
+      }
+    } catch (error) {
+      console.error('Erro ao importar lista por texto:', error);
+      this.showToast(error.message || 'Não foi possível importar os itens.', 'error');
+      this._updateImportPreview();
     }
   }
 

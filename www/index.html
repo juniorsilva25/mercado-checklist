@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; object-src 'none'; base-uri 'self'; form-action 'self';">
   <meta name="description" content="Checklist inteligente de supermercado com múltiplas listas, compartilhamento com RBAC, orçamento, WhatsApp, PDF e suporte offline (PWA).">
   <meta name="theme-color" content="#F5F6F4">
   <title>Mercado Checklist</title>
@@ -90,6 +90,7 @@
           <span>ou</span>
         </div>
         <button type="button" id="btn-auth-google" class="auth-btn-google" aria-label="Continuar com Google"></button>
+        <p id="auth-pwa-hint" class="auth-pwa-hint" role="note" hidden></p>
       </div>
 
       <footer class="auth-footer">
@@ -225,10 +226,16 @@
           </div>
         </div>
 
-        <button type="submit" id="btn-add-submit" class="btn-primary btn-with-icon">
-          <span id="icon-add-submit" class="btn-svg-slot" aria-hidden="true"></span>
-          <span>Adicionar à lista</span>
-        </button>
+        <div class="checklist-form-actions">
+          <button type="submit" id="btn-add-submit" class="btn-primary btn-with-icon">
+            <span id="icon-add-submit" class="btn-svg-slot" aria-hidden="true"></span>
+            <span>Adicionar à lista</span>
+          </button>
+          <button type="button" id="btn-checklist-import" class="btn-secondary btn-with-icon">
+            <span id="icon-checklist-import" class="btn-svg-slot" aria-hidden="true"></span>
+            <span>Importar texto</span>
+          </button>
+        </div>
       </form>
     </section>
 
@@ -534,6 +541,50 @@
       <div class="modal-actions">
         <button type="button" id="btn-lookup-close" class="btn-secondary">Fechar</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal de Importação Automática de Lista por Texto -->
+  <div id="import-text-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="import-modal-title" hidden>
+    <div class="modal-card modal-card-wide">
+      <h2 id="import-modal-title" class="modal-title">Importar lista por texto</h2>
+      <p id="import-modal-subtitle" class="modal-subtitle">Cole uma lista do WhatsApp ou itens escritos à mão para identificar quantidades, unidades e categorias automaticamente.</p>
+
+      <form id="import-text-form" class="form-grid" novalidate>
+        <div id="import-new-list-fields" class="field-row-2">
+          <div>
+            <label for="import-list-name" class="field-label">Nome da lista</label>
+            <input type="text" id="import-list-name" placeholder="Ex: Churrasco de Domingo" autocomplete="off">
+          </div>
+          <div>
+            <label for="import-list-type" class="field-label">Tipo da lista</label>
+            <select id="import-list-type" aria-label="Tipo da lista importada"></select>
+          </div>
+        </div>
+
+        <div>
+          <label for="import-text-input" class="field-label">Texto da lista</label>
+          <textarea
+            id="import-text-input"
+            class="import-textarea"
+            rows="7"
+            placeholder="Cole aqui o texto do WhatsApp ou um item por linha (ex.: 2kg picanha, 1L leite, 30 ovos)..."
+          ></textarea>
+        </div>
+
+        <div id="import-preview-box" class="import-preview-box" hidden>
+          <div class="import-preview-header">
+            <strong id="import-preview-summary" class="import-preview-summary"></strong>
+            <span id="import-preview-ignored" class="import-preview-ignored" hidden></span>
+          </div>
+          <div id="import-preview-groups" class="import-preview-groups"></div>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" id="btn-import-cancel" class="btn-secondary">Cancelar</button>
+          <button type="submit" id="btn-import-submit" class="btn-primary" disabled>Criar lista com itens</button>
+        </div>
+      </form>
     </div>
   </div>
 

@@ -55,10 +55,11 @@ export async function loadSupabaseConfig() {
     const mod = await import('../config/runtimeConfig.js');
     const url = typeof mod.supabaseUrl === 'string' ? mod.supabaseUrl.trim().replace(/\/+$/, '') : '';
     const anonKey = typeof mod.supabaseAnonKey === 'string' ? mod.supabaseAnonKey.trim() : '';
+    const googleClientId = typeof mod.googleClientId === 'string' ? mod.googleClientId.trim() : '';
     const configured = Boolean(mod.isConfigured && url && anonKey);
 
     if (configured) {
-      return { url, anonKey };
+      return { url, anonKey, googleClientId };
     }
   } catch {
     // Arquivo runtimeConfig.js ainda não gerado: opera em fallback offline seguro.
@@ -125,6 +126,10 @@ export class SupabaseRepository extends StorageRepository {
 
   isCloudConfigured() {
     return Boolean(this._config && this._config.url && this._config.anonKey && this._fetch);
+  }
+
+  getGoogleClientId() {
+    return typeof this._config?.googleClientId === 'string' ? this._config.googleClientId.trim() : '';
   }
 
   _hasPersistedSession(session = this._session) {
@@ -795,6 +800,71 @@ export class SupabaseRepository extends StorageRepository {
   }
 
   /**
+   * Autentica diretamente com um `id_token` emitido pelo Google Identity Services (GIS),
+   * sem redirecionamento externo — compatível com PWA standalone no iOS/mobile.
+   * @param {string} idToken
+   * @param {string} [nonce]
+   */
+  async signInWithGoogleIdToken(idToken, nonce) {
+    if (!this.isCloudConfigured()) {
+      throw new Error('Supabase não configurado neste ambiente. Continue no Modo Local.');
+    }
+
+    const cleanToken = typeof idToken === 'string' ? idToken.trim() : '';
+    if (!cleanToken) {
+      throw new Error('Token de identidade do Google inválido ou ausente.');
+    }
+
+    const payload = {
+      provider: 'google',
+      id_token: cleanToken
+    };
+    if (typeof nonce === 'string' && nonce.trim()) {
+      payload.nonce = nonce.trim();
+    }
+
+    try {
+      const response = await this._fetch(
+        `${this._config.url}/auth/v1/token?grant_type=id_token`,
+        {
+          method: 'POST',
+          headers: {
+            apikey: this._config.anonKey,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(payload)
+        }
+      );
+
+      const text = typeof response.text === 'function' ? await response.text() : '';
+      const data = text ? JSON.parse(text) : (typeof response.json === 'function' ? await response.json() : null);
+
+      if (!response.ok || !data || !data.access_token || !data.user) {
+        throw new Error(
+          (data && (data.error_description || data.msg || data.message))
+            || 'Não foi possível concluir o login com Google.'
+        );
+      }
+
+      const now = this._now();
+      this._saveSession({
+        accessToken: data.access_token,
+        refreshToken: data.refresh_token || null,
+        expiresAt: now + (Number(data.expires_in || 3600) * 1000),
+        user: data.user,
+        lastActivityAt: now
+      });
+      this._sessionExpiredReason = null;
+
+      await this._ensureUserProfile();
+      return this.getCurrentUser();
+    } catch (error) {
+      console.error('Erro ao autenticar com Google id_token:', error);
+      throw error;
+    }
+  }
+
+  /**
    * Processa o retorno do redirecionamento OAuth (suporta PKCE `?code=...` e
    * Implicit Grant `#access_token=...`), limpa tokens sensíveis da URL e salva a sessão.
    * @param {{ href?: string }} [locationOverride]
@@ -1222,6 +1292,51 @@ export class SupabaseRepository extends StorageRepository {
     return this._mapRowToItem(rows[0], listType);
   }
 
+  /**
+   * Insere múltiplos itens em lote em uma única requisição `POST shopping_items`.
+   * @param {string} listId
+   * @param {Array<ShoppingItem | Record<string, unknown>>} items
+   */
+  async addListItemsBatch(listId, items) {
+    if (!this._useCloud()) {
+      return this._fallback.addListItemsBatch(listId, items);
+    }
+
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('Informe pelo menos um item válido para importação.');
+    }
+
+    const listType = this._listTypeCache.get(listId) || DEFAULT_LIST_TYPE;
+    const validated = items.map((item) => (
+      item instanceof ShoppingItem ? item : new ShoppingItem(item, listType)
+    ));
+    const user = this.getCurrentUser();
+
+    const batchPayload = validated.map((valid) => ({
+      list_id: listId,
+      created_by: user.id,
+      description: valid.desc,
+      qtd: valid.qtd,
+      unit: valid.unit,
+      price: valid.price,
+      category: valid.category,
+      done: valid.done,
+      metadata: valid.metadata || {}
+    }));
+
+    const rows = await this._rest('shopping_items', {
+      method: 'POST',
+      prefer: 'return=representation',
+      body: batchPayload
+    });
+
+    if (!Array.isArray(rows) || rows.length !== batchPayload.length) {
+      throw new Error('Não foi possível confirmar a importação de todos os itens no servidor.');
+    }
+
+    return rows.map((row) => this._mapRowToItem(row, listType)).filter(Boolean);
+  }
+
   async updateListItem(listId, item) {
     if (!this._useCloud()) {
       return this._fallback.updateListItem(listId, item);
@@ -1251,6 +1366,51 @@ export class SupabaseRepository extends StorageRepository {
     }
 
     return this._mapRowToItem(rows[0], listType);
+  }
+
+  /**
+   * Insere múltiplos itens em lote em uma única requisição `POST shopping_items`.
+   * @param {string} listId
+   * @param {Array<ShoppingItem | Record<string, unknown>>} items
+   */
+  async addListItemsBatch(listId, items) {
+    if (!this._useCloud()) {
+      return this._fallback.addListItemsBatch(listId, items);
+    }
+
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('Informe pelo menos um item válido para importação.');
+    }
+
+    const listType = this._listTypeCache.get(listId) || DEFAULT_LIST_TYPE;
+    const validated = items.map((item) => (
+      item instanceof ShoppingItem ? item : new ShoppingItem(item, listType)
+    ));
+    const user = this.getCurrentUser();
+
+    const batchPayload = validated.map((valid) => ({
+      list_id: listId,
+      created_by: user.id,
+      description: valid.desc,
+      qtd: valid.qtd,
+      unit: valid.unit,
+      price: valid.price,
+      category: valid.category,
+      done: valid.done,
+      metadata: valid.metadata || {}
+    }));
+
+    const rows = await this._rest('shopping_items', {
+      method: 'POST',
+      prefer: 'return=representation',
+      body: batchPayload
+    });
+
+    if (!Array.isArray(rows) || rows.length !== batchPayload.length) {
+      throw new Error('Não foi possível confirmar a importação de todos os itens no servidor.');
+    }
+
+    return rows.map((row) => this._mapRowToItem(row, listType)).filter(Boolean);
   }
 
   async removeListItem(listId, itemId) {

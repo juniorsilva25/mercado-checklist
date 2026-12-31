@@ -57,6 +57,10 @@ export class StorageRepository {
     throw new Error('Método addListItem() deve ser implementado pela subclasse.');
   }
 
+  async addListItemsBatch(_listId, _items) {
+    throw new Error('Método addListItemsBatch() deve ser implementado pela subclasse.');
+  }
+
   async updateListItem(_listId, _item) {
     throw new Error('Método updateListItem() deve ser implementado pela subclasse.');
   }
@@ -488,6 +492,28 @@ export class LocalStorageRepository extends StorageRepository {
     target.updatedAt = new Date().toISOString();
     this._persistListsStore();
     return ShoppingItem.fromRaw(serialized, listType);
+  }
+
+  async addListItemsBatch(listId, items) {
+    const { lists } = this._ensureListsStore();
+    const target = lists.find((l) => l.id === listId);
+    if (!target) throw new Error('Lista não encontrada.');
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('Informe pelo menos um item válido para importação.');
+    }
+
+    const listType = normalizeListType(target.listType || DEFAULT_LIST_TYPE);
+    const validated = items.map((item) => (
+      item instanceof ShoppingItem ? item : new ShoppingItem(item, listType)
+    ));
+
+    validated.forEach((valid) => {
+      target.items.push(valid.toJSON());
+    });
+    target.updatedAt = new Date().toISOString();
+    this._persistListsStore();
+
+    return validated.map((valid) => ShoppingItem.fromRaw(valid.toJSON(), listType));
   }
 
   async updateListItem(listId, item) {

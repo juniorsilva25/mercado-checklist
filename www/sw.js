@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mercado-checklist-v2.8.2';
+const CACHE_NAME = 'mercado-checklist-v2.9.0';
 
 const PRECACHE_ASSETS = [
   './',
@@ -19,6 +19,7 @@ const PRECACHE_ASSETS = [
   './js/services/WakeLockService.js',
   './js/services/IntelligenceService.js',
   './js/services/DashboardAnalyticsService.js',
+  './js/services/ListTextParserService.js',
   './js/repositories/StorageRepository.js',
   './js/repositories/SupabaseRepository.js',
   './js/adapters/ExportAdapter.js',

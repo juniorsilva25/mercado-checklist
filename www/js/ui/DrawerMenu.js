@@ -1,5 +1,5 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const APP_VERSION = 'Versão 2.8.0';
+const APP_VERSION = 'Versão 2.9.0';
 
 /**
  * Cria um ícone SVG vetorial via DOM API (sem innerHTML).
