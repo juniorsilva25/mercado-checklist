@@ -73,6 +73,14 @@ export class StorageRepository {
     throw new Error('Método clearAllItems() deve ser implementado pela subclasse.');
   }
 
+  async getDashboardData() {
+    throw new Error('Método getDashboardData() deve ser implementado pela subclasse.');
+  }
+
+  async duplicateList(_sourceListId, _customName) {
+    throw new Error('Método duplicateList() deve ser implementado pela subclasse.');
+  }
+
   async getMembers(_listId) {
     return [];
   }
@@ -299,6 +307,7 @@ export class LocalStorageRepository extends StorageRepository {
           isShared: Boolean(list.isShared),
           ownerId: list.ownerId || 'local-user',
           createdAt: list.createdAt || new Date().toISOString(),
+          updatedAt: list.updatedAt || list.createdAt || new Date().toISOString(),
           items: Array.isArray(list.items)
             ? list.items.map((raw) => ShoppingItem.fromRaw(raw, listType)).filter(Boolean).map((i) => i.toJSON())
             : []
@@ -320,6 +329,7 @@ export class LocalStorageRepository extends StorageRepository {
       isShared: false,
       ownerId: 'local-user',
       createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       items: legacy.items.map((item) => item.toJSON())
     };
 
@@ -349,6 +359,7 @@ export class LocalStorageRepository extends StorageRepository {
       isShared: list.isShared,
       ownerId: list.ownerId,
       createdAt: list.createdAt,
+      updatedAt: list.updatedAt || list.createdAt,
       itemCount: Array.isArray(list.items) ? list.items.length : 0
     };
   }
@@ -378,6 +389,7 @@ export class LocalStorageRepository extends StorageRepository {
       : {};
 
     const { lists } = this._ensureListsStore();
+    const nowIso = new Date().toISOString();
     const created = {
       id: generateLocalId('list'),
       name: cleanName,
@@ -387,7 +399,8 @@ export class LocalStorageRepository extends StorageRepository {
       role: 'owner',
       isShared: false,
       ownerId: 'local-user',
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
       items: []
     };
 
@@ -429,6 +442,7 @@ export class LocalStorageRepository extends StorageRepository {
       }
     }
 
+    target.updatedAt = new Date().toISOString();
     this._persistListsStore();
     return this._toListSummary(target);
   }
@@ -471,6 +485,7 @@ export class LocalStorageRepository extends StorageRepository {
       ? item.toJSON()
       : new ShoppingItem(item, listType).toJSON();
     target.items.push(serialized);
+    target.updatedAt = new Date().toISOString();
     this._persistListsStore();
     return ShoppingItem.fromRaw(serialized, listType);
   }
@@ -486,6 +501,7 @@ export class LocalStorageRepository extends StorageRepository {
     if (idx === -1) throw new Error('Item não encontrado.');
 
     target.items[idx] = serialized;
+    target.updatedAt = new Date().toISOString();
     this._persistListsStore();
     return ShoppingItem.fromRaw(serialized, listType);
   }
@@ -496,6 +512,7 @@ export class LocalStorageRepository extends StorageRepository {
     if (!target) throw new Error('Lista não encontrada.');
 
     target.items = target.items.filter((i) => i.id !== itemId);
+    target.updatedAt = new Date().toISOString();
     this._persistListsStore();
     return true;
   }
@@ -507,6 +524,7 @@ export class LocalStorageRepository extends StorageRepository {
 
     const before = target.items.length;
     target.items = target.items.filter((i) => !i.done);
+    target.updatedAt = new Date().toISOString();
     this._persistListsStore();
     return before - target.items.length;
   }
@@ -518,8 +536,85 @@ export class LocalStorageRepository extends StorageRepository {
 
     const count = target.items.length;
     target.items = [];
+    target.updatedAt = new Date().toISOString();
     this._persistListsStore();
     return count;
+  }
+
+  async getDashboardData() {
+    const { lists } = this._ensureListsStore();
+    const itemsByListId = {};
+
+    const summaries = lists.map((list) => {
+      const listType = normalizeListType(list.listType || DEFAULT_LIST_TYPE);
+      itemsByListId[list.id] = (list.items || [])
+        .map((raw) => ShoppingItem.fromRaw(raw, listType))
+        .filter(Boolean);
+      return this._toListSummary(list);
+    });
+
+    return { lists: summaries, itemsByListId };
+  }
+
+  async duplicateList(sourceListId, customName) {
+    const { lists } = this._ensureListsStore();
+    const source = lists.find((l) => l.id === sourceListId);
+    if (!source) {
+      throw new Error('Lista de origem não encontrada para duplicação.');
+    }
+
+    const listType = normalizeListType(source.listType || DEFAULT_LIST_TYPE);
+    const nextName = typeof customName === 'string' && customName.trim()
+      ? customName.trim()
+      : `${source.name} (Cópia)`;
+
+    const clonedMetadata = source.metadata && typeof source.metadata === 'object'
+      ? JSON.parse(JSON.stringify(source.metadata))
+      : {};
+
+    const nowIso = new Date().toISOString();
+    const clonedItems = (source.items || [])
+      .map((raw) => {
+        const parsed = ShoppingItem.fromRaw(raw, listType);
+        if (!parsed) return null;
+        const rawJson = parsed.toJSON();
+        const clonedItemMeta = rawJson.metadata && typeof rawJson.metadata === 'object'
+          ? JSON.parse(JSON.stringify(rawJson.metadata))
+          : {};
+        const freshItem = new ShoppingItem(
+          {
+            desc: rawJson.desc,
+            qtd: rawJson.qtd,
+            unit: rawJson.unit,
+            price: rawJson.price,
+            category: rawJson.category,
+            done: false,
+            createdAt: nowIso,
+            metadata: clonedItemMeta
+          },
+          listType
+        );
+        return freshItem.toJSON();
+      })
+      .filter(Boolean);
+
+    const duplicated = {
+      id: generateLocalId('list'),
+      name: nextName,
+      listType,
+      metadata: clonedMetadata,
+      budget: source.budget !== null && source.budget !== undefined ? Number(source.budget) : null,
+      role: 'owner',
+      isShared: false,
+      ownerId: 'local-user',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      items: clonedItems
+    };
+
+    lists.push(duplicated);
+    this._persistListsStore();
+    return this._toListSummary(duplicated);
   }
 
   async getMembers(_listId) {

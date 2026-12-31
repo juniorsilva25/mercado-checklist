@@ -52,6 +52,7 @@ async function bootstrap() {
     // Processa eventual retorno do Google OAuth (?code=... ou #access_token=...)
     const oauthResult = await repository.handleOAuthCallback();
     const inviteToken = readInviteTokenFromUrl() || repository.consumePendingInviteToken();
+    const sessionExpiredReason = repository.consumeSessionExpiredReason();
 
     const whatsappAdapter = new WhatsAppAdapter();
     const pdfAdapter = new PdfAdapter();
@@ -64,7 +65,8 @@ async function bootstrap() {
 
     await ui.init({
       inviteToken,
-      oauthResult
+      oauthResult,
+      sessionExpiredReason
     });
 
     registerServiceWorker();

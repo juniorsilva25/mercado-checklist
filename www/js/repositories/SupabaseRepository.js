@@ -8,6 +8,22 @@ const PKCE_VERIFIER_STORAGE_KEY = 'mercado_oauth_pkce_verifier';
 const PENDING_INVITE_STORAGE_KEY = 'mercado_pending_invite_token';
 const HEARTBEAT_INTERVAL_MS = 25000;
 
+export const INACTIVITY_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
+export const TOKEN_REFRESH_MARGIN_MS = 60 * 1000;
+
+export class SessionExpiredError extends Error {
+  /**
+   * @param {string} message
+   * @param {'inactivity' | 'invalid_grant' | 'unauthorized' | 'unauthenticated'} [code]
+   */
+  constructor(message, code = 'unauthenticated') {
+    super(message);
+    this.name = 'SessionExpiredError';
+    this.code = code;
+    this.isSessionExpired = true;
+  }
+}
+
 function toBase64Url(bytes) {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 1) {
@@ -63,7 +79,10 @@ export class SupabaseRepository extends StorageRepository {
    *   fallbackRepository?: LocalStorageRepository,
    *   fetchImpl?: typeof fetch,
    *   storage?: Storage,
-   *   WebSocketImpl?: typeof WebSocket
+   *   sessionStorage?: Storage,
+   *   WebSocketImpl?: typeof WebSocket,
+   *   now?: () => number,
+   *   onSessionExpired?: (info: { reason: string, message: string }) => void
    * }} [options]
    */
   constructor(options = {}) {
@@ -74,20 +93,123 @@ export class SupabaseRepository extends StorageRepository {
     this._storage = options.storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
     this._sessionStorage = options.sessionStorage ?? (typeof window !== 'undefined' ? window.sessionStorage : null);
     this._WebSocket = options.WebSocketImpl || (typeof WebSocket === 'function' ? WebSocket : null);
+    this._now = typeof options.now === 'function' ? options.now : () => Date.now();
+    this._onSessionExpired = typeof options.onSessionExpired === 'function' ? options.onSessionExpired : null;
 
     this._session = null;
+    this._refreshPromise = null;
+    this._sessionExpiredReason = null;
     this._activeSocket = null;
     this._heartbeatTimer = null;
     this._listTypeCache = new Map();
     this._restoreSession();
   }
 
+  /**
+   * Registra callback acionado imediatamente quando a sessão expira ou é invalidada.
+   * @param {((info: { reason: string, message: string }) => void) | null} handler
+   */
+  setSessionExpiredHandler(handler) {
+    this._onSessionExpired = typeof handler === 'function' ? handler : null;
+  }
+
+  /**
+   * Retorna e limpa eventual motivo de expiração ocorrido durante o boot (ex.: inatividade > 7 dias).
+   * @returns {string | null}
+   */
+  consumeSessionExpiredReason() {
+    const reason = this._sessionExpiredReason;
+    this._sessionExpiredReason = null;
+    return reason;
+  }
+
   isCloudConfigured() {
     return Boolean(this._config && this._config.url && this._config.anonKey && this._fetch);
   }
 
+  _hasPersistedSession(session = this._session) {
+    return Boolean(
+      session
+      && (session.accessToken || session.refreshToken)
+      && session.user
+      && session.user.id
+    );
+  }
+
+  isInactivityExpired(session = this._session) {
+    if (!this._hasPersistedSession(session)) return false;
+    if (typeof session.lastActivityAt !== 'number' || !Number.isFinite(session.lastActivityAt)) {
+      return false;
+    }
+    return (this._now() - session.lastActivityAt) > INACTIVITY_LIMIT_MS;
+  }
+
   isAuthenticated() {
-    return Boolean(this.isCloudConfigured() && this._session && this._session.accessToken && this._session.user);
+    if (!this.isCloudConfigured() || !this._session || !this._session.accessToken || !this._session.user) {
+      return false;
+    }
+    if (this.isInactivityExpired(this._session)) {
+      this._invalidateSession(
+        'inactivity',
+        'Sua sessão expirou após 7 dias de inatividade. Faça login novamente.'
+      );
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Verifica a regra de inatividade de 7 dias ao retomar visibilidade da aba/app.
+   * Nunca dispara expiração se não houver uma sessão autenticada persistida.
+   * @returns {{ hadSession: boolean, expired: boolean }}
+   */
+  checkInactivityOnResume() {
+    if (!this.isCloudConfigured() || !this._hasPersistedSession(this._session)) {
+      return { hadSession: false, expired: false };
+    }
+
+    if (this.isInactivityExpired(this._session)) {
+      this._invalidateSession(
+        'inactivity',
+        'Sua sessão expirou após 7 dias de inatividade. Faça login novamente.'
+      );
+      return { hadSession: true, expired: true };
+    }
+
+    this.touchActivity();
+    return { hadSession: true, expired: false };
+  }
+
+  requiresAuth() {
+    return this.isCloudConfigured() && !this.isAuthenticated();
+  }
+
+  getLastActivityAt() {
+    return this._session && typeof this._session.lastActivityAt === 'number'
+      ? this._session.lastActivityAt
+      : null;
+  }
+
+  /**
+   * Atualiza o timestamp `lastActivityAt` da sessão ativa após validar a regra de 7 dias.
+   * @returns {boolean} false se não houver sessão válida ou se tiver expirado por inatividade
+   */
+  touchActivity() {
+    if (!this._session || !this._session.accessToken || !this._session.user) {
+      return false;
+    }
+    if (this.isInactivityExpired(this._session)) {
+      this._invalidateSession(
+        'inactivity',
+        'Sua sessão expirou após 7 dias de inatividade. Faça login novamente.'
+      );
+      return false;
+    }
+    this._saveSession({
+      ...this._session,
+      lastActivityAt: this._now()
+    });
+    return true;
   }
 
   getCurrentUser() {
@@ -97,12 +219,27 @@ export class SupabaseRepository extends StorageRepository {
     return {
       id: u.id,
       email: u.email || '',
-      fullName: meta.full_name || (u.email ? u.email.split('@')[0] : 'Usuário')
+      fullName: meta.full_name || meta.name || (u.email ? u.email.split('@')[0] : 'Usuário')
     };
   }
 
+  /**
+   * Garante isolamento estrito entre modo Nuvem e modo Local:
+   * Quando o Supabase está configurado (`isCloudConfigured() === true`), NUNCA faz fallback
+   * silencioso para LocalStorageRepository — exige sessão válida ou lança SessionExpiredError.
+   * @returns {boolean} true se deve operar na nuvem, false apenas quando modo local não configurado
+   */
   _useCloud() {
-    return this.isAuthenticated();
+    if (this.isCloudConfigured()) {
+      if (!this.isAuthenticated()) {
+        throw new SessionExpiredError(
+          'Sua sessão expirou ou você não está conectado. Faça login para continuar.',
+          'unauthenticated'
+        );
+      }
+      return true;
+    }
+    return false;
   }
 
   _restoreSession() {
@@ -111,8 +248,33 @@ export class SupabaseRepository extends StorageRepository {
       const raw = this._storage.getItem(SESSION_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw);
-      if (parsed && parsed.accessToken && parsed.user && parsed.user.id) {
-        this._session = parsed;
+      if (!this._hasPersistedSession(parsed)) {
+        this._saveSession(null);
+        return;
+      }
+
+      if (this.isInactivityExpired(parsed)) {
+        this._saveSession(null);
+        this._sessionExpiredReason = 'inactivity';
+        return;
+      }
+
+      if (!parsed.accessToken) {
+        this._saveSession(null);
+        return;
+      }
+
+      const normalizedLastActivity = typeof parsed.lastActivityAt === 'number' && Number.isFinite(parsed.lastActivityAt)
+        ? parsed.lastActivityAt
+        : this._now();
+
+      this._session = {
+        ...parsed,
+        lastActivityAt: normalizedLastActivity
+      };
+
+      if (typeof parsed.lastActivityAt !== 'number') {
+        this._saveSession(this._session);
       }
     } catch (error) {
       console.error('Erro ao restaurar sessão Supabase:', error);
@@ -121,34 +283,70 @@ export class SupabaseRepository extends StorageRepository {
   }
 
   _saveSession(session) {
-    this._session = session;
+    if (session) {
+      this._session = {
+        ...session,
+        lastActivityAt: typeof session.lastActivityAt === 'number' ? session.lastActivityAt : this._now()
+      };
+    } else {
+      this._session = null;
+    }
+
     if (!this._storage) return;
     try {
-      if (!session) {
+      if (!this._session) {
         this._storage.removeItem(SESSION_STORAGE_KEY);
       } else {
-        this._storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+        this._storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(this._session));
       }
     } catch (error) {
       console.error('Erro ao persistir sessão Supabase:', error);
     }
   }
 
-  _isSessionExpired() {
-    if (!this._session || !this._session.expiresAt) return false;
-    return Date.now() >= (this._session.expiresAt - 30_000);
+  _invalidateSession(reason, message) {
+    const hadSession = this._hasPersistedSession(this._session);
+    this._closeRealtimeSocket();
+    this._saveSession(null);
+
+    if (!hadSession) {
+      return;
+    }
+
+    this._sessionExpiredReason = reason;
+
+    if (this._onSessionExpired) {
+      try {
+        this._onSessionExpired({ reason, message });
+      } catch (callbackError) {
+        console.warn('Erro no handler onSessionExpired:', callbackError);
+      }
+    }
   }
 
-  async _ensureFreshToken() {
-    if (!this.isAuthenticated()) {
-      throw new Error('Sessão não autenticada.');
+  _isSessionExpiringSoon() {
+    if (!this._session || !this._session.expiresAt) return false;
+    return this._now() >= (this._session.expiresAt - TOKEN_REFRESH_MARGIN_MS);
+  }
+
+  async _refreshAccessToken() {
+    if (this._refreshPromise) {
+      return this._refreshPromise;
     }
 
-    if (!this._isSessionExpired() || !this._session.refreshToken) {
-      return this._session.accessToken;
-    }
+    const executeRefresh = async () => {
+      if (!this._session || !this._session.refreshToken) {
+        const msg = 'Sua sessão expirou. Faça login novamente.';
+        this._invalidateSession('invalid_grant', msg);
+        throw new SessionExpiredError(msg, 'invalid_grant');
+      }
 
-    try {
+      if (this.isInactivityExpired(this._session)) {
+        const msg = 'Sua sessão expirou após 7 dias de inatividade. Faça login novamente.';
+        this._invalidateSession('inactivity', msg);
+        throw new SessionExpiredError(msg, 'inactivity');
+      }
+
       const response = await this._fetch(
         `${this._config.url}/auth/v1/token?grant_type=refresh_token`,
         {
@@ -161,44 +359,110 @@ export class SupabaseRepository extends StorageRepository {
         }
       );
 
-      if (!response.ok) {
-        this._saveSession(null);
-        throw new Error('Sua sessão expirou. Faça login novamente.');
+      let data = null;
+      try {
+        const text = typeof response.text === 'function' ? await response.text() : '';
+        if (text) {
+          data = JSON.parse(text);
+        } else if (typeof response.json === 'function') {
+          data = await response.json();
+        }
+      } catch {
+        data = null;
       }
 
-      const data = await response.json();
+      if (!response.ok || !data || !data.access_token) {
+        const rawErr = `${data?.error || ''} ${data?.error_description || ''} ${data?.msg || ''}`.toLowerCase();
+        const isInvalidGrant = rawErr.includes('invalid_grant')
+          || rawErr.includes('refresh token')
+          || response.status === 400
+          || response.status === 401;
+        const reason = isInvalidGrant ? 'invalid_grant' : 'unauthorized';
+        const msg = 'Sua sessão expirou. Faça login novamente.';
+        this._invalidateSession(reason, msg);
+        throw new SessionExpiredError(msg, reason);
+      }
+
+      const now = this._now();
       this._saveSession({
         accessToken: data.access_token,
         refreshToken: data.refresh_token || this._session.refreshToken,
-        expiresAt: Date.now() + (Number(data.expires_in || 3600) * 1000),
-        user: data.user || this._session.user
+        expiresAt: now + (Number(data.expires_in || 3600) * 1000),
+        user: data.user || this._session.user,
+        lastActivityAt: now
       });
 
       return this._session.accessToken;
-    } catch (error) {
-      console.error('Erro ao renovar token Supabase:', error);
-      throw error;
+    };
+
+    this._refreshPromise = executeRefresh().finally(() => {
+      this._refreshPromise = null;
+    });
+
+    return this._refreshPromise;
+  }
+
+  async _ensureFreshToken({ forceRefresh = false } = {}) {
+    if (!this.isCloudConfigured()) {
+      throw new Error('Supabase não configurado neste ambiente.');
     }
+
+    if (!this._session || !this._session.accessToken || !this._session.user) {
+      throw new SessionExpiredError('Sessão não autenticada. Faça login para continuar.', 'unauthenticated');
+    }
+
+    if (this.isInactivityExpired(this._session)) {
+      const msg = 'Sua sessão expirou após 7 dias de inatividade. Faça login novamente.';
+      this._invalidateSession('inactivity', msg);
+      throw new SessionExpiredError(msg, 'inactivity');
+    }
+
+    if (forceRefresh || this._isSessionExpiringSoon()) {
+      return this._refreshAccessToken();
+    }
+
+    this.touchActivity();
+    return this._session.accessToken;
+  }
+
+  async _authorizedFetch(url, buildInit, { retryOn401 = true } = {}) {
+    const token = await this._ensureFreshToken();
+    let response = await this._fetch(url, buildInit(token));
+
+    if (response.status === 401 && retryOn401) {
+      const refreshedToken = await this._ensureFreshToken({ forceRefresh: true });
+      response = await this._fetch(url, buildInit(refreshedToken));
+
+      if (response.status === 401) {
+        const msg = 'Sua sessão expirou. Faça login novamente.';
+        this._invalidateSession('unauthorized', msg);
+        throw new SessionExpiredError(msg, 'unauthorized');
+      }
+    }
+
+    return response;
   }
 
   async _rest(path, { method = 'GET', body, prefer } = {}) {
-    const token = await this._ensureFreshToken();
-    const headers = {
-      apikey: this._config.anonKey,
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json'
-    };
-
-    if (prefer) {
-      headers.Prefer = prefer;
-    }
-
     try {
-      const response = await this._fetch(`${this._config.url}/rest/v1/${path}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined
-      });
+      const response = await this._authorizedFetch(
+        `${this._config.url}/rest/v1/${path}`,
+        (token) => {
+          const headers = {
+            apikey: this._config.anonKey,
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          };
+          if (prefer) {
+            headers.Prefer = prefer;
+          }
+          return {
+            method,
+            headers,
+            body: body !== undefined ? JSON.stringify(body) : undefined
+          };
+        }
+      );
 
       const text = await response.text();
       const parsed = text ? JSON.parse(text) : null;
@@ -243,7 +507,7 @@ export class SupabaseRepository extends StorageRepository {
     const baseRedirect = emailRedirectTo
       || (typeof window !== 'undefined' && window.location
         ? `${window.location.origin}${window.location.pathname}`
-        : 'https://mercado-checklist.vercel.app/');
+        : 'https://mercadochecklist.shop/');
 
     const redirectUrl = new URL(baseRedirect);
     if (cleanInvite) {
@@ -273,12 +537,15 @@ export class SupabaseRepository extends StorageRepository {
       }
 
       if (data.access_token && data.user) {
+        const now = this._now();
         this._saveSession({
           accessToken: data.access_token,
           refreshToken: data.refresh_token || null,
-          expiresAt: Date.now() + (Number(data.expires_in || 3600) * 1000),
-          user: data.user
+          expiresAt: now + (Number(data.expires_in || 3600) * 1000),
+          user: data.user,
+          lastActivityAt: now
         });
+        this._sessionExpiredReason = null;
         return { user: this.getCurrentUser(), needsEmailConfirmation: false };
       }
 
@@ -306,7 +573,7 @@ export class SupabaseRepository extends StorageRepository {
     const baseRedirect = redirectTo
       || (typeof window !== 'undefined' && window.location
         ? `${window.location.origin}${window.location.pathname}`
-        : 'https://mercado-checklist.vercel.app/');
+        : 'https://mercadochecklist.shop/');
 
     const recoverEndpoint = new URL(`${this._config.url}/auth/v1/recover`);
     recoverEndpoint.searchParams.set('redirect_to', baseRedirect);
@@ -355,17 +622,19 @@ export class SupabaseRepository extends StorageRepository {
       throw new Error('A nova senha deve ter pelo menos 6 caracteres.');
     }
 
-    const token = await this._ensureFreshToken();
     try {
-      const response = await this._fetch(`${this._config.url}/auth/v1/user`, {
-        method: 'PUT',
-        headers: {
-          apikey: this._config.anonKey,
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ password: newPassword })
-      });
+      const response = await this._authorizedFetch(
+        `${this._config.url}/auth/v1/user`,
+        (token) => ({
+          method: 'PUT',
+          headers: {
+            apikey: this._config.anonKey,
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ password: newPassword })
+        })
+      );
 
       const data = await response.json();
       if (!response.ok) {
@@ -404,15 +673,25 @@ export class SupabaseRepository extends StorageRepository {
 
       const data = await response.json();
       if (!response.ok) {
+        const rawErr = `${data.error_code || ''} ${data.error || ''} ${data.error_description || ''} ${data.msg || ''}`.toLowerCase();
+        if (rawErr.includes('email not confirmed') || rawErr.includes('email_not_confirmed')) {
+          throw new Error('Seu e-mail ainda não foi confirmado. Verifique sua caixa de entrada antes de entrar.');
+        }
+        if (rawErr.includes('invalid login credentials') || rawErr.includes('invalid_credentials')) {
+          throw new Error('E-mail ou senha inválidos. Ainda não possui conta? Clique em "Criar conta" abaixo.');
+        }
         throw new Error(data.error_description || data.msg || 'E-mail ou senha inválidos.');
       }
 
+      const now = this._now();
       this._saveSession({
         accessToken: data.access_token,
         refreshToken: data.refresh_token || null,
-        expiresAt: Date.now() + (Number(data.expires_in || 3600) * 1000),
-        user: data.user
+        expiresAt: now + (Number(data.expires_in || 3600) * 1000),
+        user: data.user,
+        lastActivityAt: now
       });
+      this._sessionExpiredReason = null;
 
       return this.getCurrentUser();
     } catch (error) {
@@ -480,7 +759,7 @@ export class SupabaseRepository extends StorageRepository {
     const baseRedirect = options.redirectTo
       || (typeof window !== 'undefined' && window.location
         ? `${window.location.origin}${window.location.pathname}`
-        : 'https://mercado-checklist.vercel.app/');
+        : 'https://mercadochecklist.shop/');
 
     const redirectUrl = new URL(baseRedirect);
     if (inviteToken) {
@@ -493,10 +772,15 @@ export class SupabaseRepository extends StorageRepository {
 
     try {
       const pkce = await createPkcePair();
-      if (pkce && this._sessionStorage) {
-        this._sessionStorage.setItem(PKCE_VERIFIER_STORAGE_KEY, pkce.verifier);
+      if (pkce) {
+        if (this._sessionStorage) {
+          this._sessionStorage.setItem(PKCE_VERIFIER_STORAGE_KEY, pkce.verifier);
+        }
+        if (this._storage) {
+          this._storage.setItem(PKCE_VERIFIER_STORAGE_KEY, pkce.verifier);
+        }
         authUrl.searchParams.set('code_challenge', pkce.challenge);
-        authUrl.searchParams.set('code_challenge_method', 's256');
+        authUrl.searchParams.set('code_challenge_method', 'S256');
       }
     } catch (error) {
       console.warn('Falha ao preparar PKCE, seguindo com fluxo OAuth padrão:', error);
@@ -560,9 +844,13 @@ export class SupabaseRepository extends StorageRepository {
     if (authCode) {
       let verifier = null;
       try {
-        verifier = this._sessionStorage ? this._sessionStorage.getItem(PKCE_VERIFIER_STORAGE_KEY) : null;
+        verifier = (this._sessionStorage ? this._sessionStorage.getItem(PKCE_VERIFIER_STORAGE_KEY) : null)
+          || (this._storage ? this._storage.getItem(PKCE_VERIFIER_STORAGE_KEY) : null);
         if (this._sessionStorage) {
           this._sessionStorage.removeItem(PKCE_VERIFIER_STORAGE_KEY);
+        }
+        if (this._storage) {
+          this._storage.removeItem(PKCE_VERIFIER_STORAGE_KEY);
         }
       } catch {
         verifier = null;
@@ -599,12 +887,19 @@ export class SupabaseRepository extends StorageRepository {
           };
         }
 
+        const now = this._now();
         this._saveSession({
           accessToken: data.access_token,
           refreshToken: data.refresh_token || null,
-          expiresAt: Date.now() + (Number(data.expires_in || 3600) * 1000),
-          user: data.user
+          expiresAt: now + (Number(data.expires_in || 3600) * 1000),
+          user: data.user,
+          lastActivityAt: now
         });
+        this._sessionExpiredReason = null;
+
+        if (!isPasswordRecovery) {
+          await this._ensureUserProfile();
+        }
 
         return { handled: true, user: this.getCurrentUser(), isPasswordRecovery };
       } catch (error) {
@@ -636,12 +931,19 @@ export class SupabaseRepository extends StorageRepository {
           return { handled: true, error: 'Não foi possível validar o usuário autenticado pelo Google.' };
         }
 
+        const now = this._now();
         this._saveSession({
           accessToken,
           refreshToken,
-          expiresAt: Date.now() + (expiresIn * 1000),
-          user
+          expiresAt: now + (expiresIn * 1000),
+          user,
+          lastActivityAt: now
         });
+        this._sessionExpiredReason = null;
+
+        if (!isPasswordRecovery) {
+          await this._ensureUserProfile();
+        }
 
         return { handled: true, user: this.getCurrentUser(), isPasswordRecovery };
       } catch (error) {
@@ -652,6 +954,31 @@ export class SupabaseRepository extends StorageRepository {
     }
 
     return { handled: false };
+  }
+
+  /**
+   * Garante de forma idempotente que o perfil do usuário exista em `public.profiles`
+   * após primeiro acesso via Google OAuth (complementando o trigger `handle_new_user`).
+   */
+  async _ensureUserProfile() {
+    const currentUser = this.getCurrentUser();
+    if (!currentUser || !currentUser.id) return;
+    const rawMeta = this._session?.user?.user_metadata || {};
+
+    try {
+      await this._rest('profiles?on_conflict=id', {
+        method: 'POST',
+        prefer: 'resolution=ignore-duplicates,return=minimal',
+        body: {
+          id: currentUser.id,
+          email: currentUser.email,
+          full_name: currentUser.fullName,
+          avatar_url: rawMeta.avatar_url || rawMeta.picture || null
+        }
+      });
+    } catch (error) {
+      console.warn('Verificação idempotente de perfil OAuth:', error?.message || error);
+    }
   }
 
   async signOut() {
@@ -671,6 +998,7 @@ export class SupabaseRepository extends StorageRepository {
       }
     }
 
+    this._sessionExpiredReason = null;
     this._saveSession(null);
   }
 
@@ -705,7 +1033,7 @@ export class SupabaseRepository extends StorageRepository {
 
     const user = this.getCurrentUser();
     const [lists, memberships] = await Promise.all([
-      this._rest('shopping_lists?select=id,owner_id,name,list_type,metadata,budget,created_at&order=created_at.asc'),
+      this._rest('shopping_lists?select=id,owner_id,name,list_type,metadata,budget,created_at,updated_at&order=created_at.asc'),
       this._rest(`list_members?user_id=eq.${encodeURIComponent(user.id)}&select=list_id,role`)
     ]);
 
@@ -726,7 +1054,8 @@ export class SupabaseRepository extends StorageRepository {
         role,
         isShared: !isOwner,
         ownerId: row.owner_id,
-        createdAt: row.created_at
+        createdAt: row.created_at,
+        updatedAt: row.updated_at || row.created_at
       };
     });
   }
@@ -756,6 +1085,9 @@ export class SupabaseRepository extends StorageRepository {
     });
 
     const created = rows && rows[0];
+    if (!created || !created.id) {
+      throw new Error('Não foi possível confirmar a criação da lista no servidor.');
+    }
     const createdType = normalizeListType(created.list_type || normalizedType);
     this._listTypeCache.set(created.id, createdType);
     return {
@@ -767,7 +1099,8 @@ export class SupabaseRepository extends StorageRepository {
       role: 'owner',
       isShared: false,
       ownerId: created.owner_id,
-      createdAt: created.created_at
+      createdAt: created.created_at,
+      updatedAt: created.updated_at || created.created_at
     };
   }
 
@@ -799,16 +1132,19 @@ export class SupabaseRepository extends StorageRepository {
     });
 
     const updated = rows && rows[0];
-    if (updated && updated.list_type) {
+    if (!updated) {
+      throw new Error('Não foi possível atualizar a lista no servidor. Verifique suas permissões.');
+    }
+    if (updated.list_type) {
       this._listTypeCache.set(updated.id, normalizeListType(updated.list_type));
     }
-    return updated ? {
+    return {
       id: updated.id,
       name: updated.name,
       listType: normalizeListType(updated.list_type || DEFAULT_LIST_TYPE),
       metadata: updated.metadata && typeof updated.metadata === 'object' ? { ...updated.metadata } : {},
       budget: updated.budget !== null ? Number(updated.budget) : null
-    } : null;
+    };
   }
 
   async deleteList(listId) {
@@ -879,6 +1215,10 @@ export class SupabaseRepository extends StorageRepository {
       }
     });
 
+    if (!rows || !rows[0]) {
+      throw new Error('Não foi possível salvar o item no servidor. Tente novamente.');
+    }
+
     return this._mapRowToItem(rows[0], listType);
   }
 
@@ -906,7 +1246,11 @@ export class SupabaseRepository extends StorageRepository {
       }
     );
 
-    return rows && rows[0] ? this._mapRowToItem(rows[0], listType) : valid;
+    if (!rows || !rows[0]) {
+      throw new Error('Não foi possível atualizar o item no servidor. Verifique sua conexão ou permissões.');
+    }
+
+    return this._mapRowToItem(rows[0], listType);
   }
 
   async removeListItem(listId, itemId) {
@@ -943,6 +1287,136 @@ export class SupabaseRepository extends StorageRepository {
       { method: 'DELETE' }
     );
     return true;
+  }
+
+  /**
+   * Carrega de forma consolidada todas as listas acessíveis e seus itens em uma única
+   * consulta leve protegida por FORCE RLS (evitando padrão N+1).
+   * @returns {Promise<{ lists: Array<object>, itemsByListId: Record<string, Array<object>> }>}
+   */
+  async getDashboardData() {
+    if (!this._useCloud()) {
+      return this._fallback.getDashboardData();
+    }
+
+    const [lists, itemRows] = await Promise.all([
+      this.getLists(),
+      this._rest(
+        'shopping_items?select=id,list_id,description,qtd,unit,price,category,done,created_at,updated_at&order=created_at.asc'
+      )
+    ]);
+
+    const listTypeById = new Map();
+    const itemsByListId = {};
+    lists.forEach((list) => {
+      listTypeById.set(list.id, list.listType || DEFAULT_LIST_TYPE);
+      itemsByListId[list.id] = [];
+    });
+
+    (itemRows || []).forEach((row) => {
+      if (!row || !row.list_id) return;
+      if (!itemsByListId[row.list_id]) {
+        itemsByListId[row.list_id] = [];
+      }
+      const listType = listTypeById.get(row.list_id) || DEFAULT_LIST_TYPE;
+      const mapped = this._mapRowToItem(row, listType);
+      if (mapped) {
+        itemsByListId[row.list_id].push({
+          ...mapped.toJSON(),
+          updatedAt: row.updated_at || row.created_at
+        });
+      }
+    });
+
+    return { lists, itemsByListId };
+  }
+
+  /**
+   * Duplica uma lista existente e clona todos os seus itens em lote (`done: false`),
+   * preservando `list_type`, `budget` e `metadata` sem alterar a lista original.
+   * @param {string} sourceListId
+   * @param {string} [customName]
+   */
+  async duplicateList(sourceListId, customName) {
+    if (!this._useCloud()) {
+      return this._fallback.duplicateList(sourceListId, customName);
+    }
+
+    if (!sourceListId || typeof sourceListId !== 'string') {
+      throw new Error('Identificador da lista de origem inválido.');
+    }
+
+    const [sourceLists, sourceItems] = await Promise.all([
+      this._rest(
+        `shopping_lists?id=eq.${encodeURIComponent(sourceListId)}&select=id,owner_id,name,list_type,metadata,budget,created_at,updated_at`
+      ),
+      this._rest(
+        `shopping_items?list_id=eq.${encodeURIComponent(sourceListId)}&select=id,description,qtd,unit,price,category,done,metadata,created_at&order=created_at.asc`
+      )
+    ]);
+
+    const source = sourceLists && sourceLists[0];
+    if (!source || !source.id) {
+      throw new Error('Lista de origem não encontrada ou sem permissão de acesso.');
+    }
+
+    const nextName = typeof customName === 'string' && customName.trim()
+      ? customName.trim()
+      : `${source.name} (Cópia)`;
+
+    const clonedMetadata = source.metadata && typeof source.metadata === 'object' && !Array.isArray(source.metadata)
+      ? JSON.parse(JSON.stringify(source.metadata))
+      : {};
+
+    const createdList = await this.createList({
+      name: nextName,
+      listType: source.list_type || DEFAULT_LIST_TYPE,
+      budget: source.budget !== null && source.budget !== undefined ? Number(source.budget) : null,
+      metadata: clonedMetadata
+    });
+
+    const itemsToClone = Array.isArray(sourceItems) ? sourceItems : [];
+    if (itemsToClone.length > 0) {
+      const user = this.getCurrentUser();
+      const batchPayload = itemsToClone.map((row) => ({
+        list_id: createdList.id,
+        created_by: user.id,
+        description: row.description,
+        qtd: Number(row.qtd),
+        unit: row.unit,
+        price: Number(row.price),
+        category: row.category,
+        done: false,
+        metadata: row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+          ? JSON.parse(JSON.stringify(row.metadata))
+          : {}
+      }));
+
+      try {
+        const insertedRows = await this._rest('shopping_items', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: batchPayload
+        });
+
+        if (!Array.isArray(insertedRows) || insertedRows.length !== batchPayload.length) {
+          throw new Error('Não foi possível clonar todos os itens para a lista duplicada.');
+        }
+      } catch (error) {
+        // Limpeza best-effort da cópia vazia para evitar órfãos sem tocar na lista original
+        try {
+          await this.deleteList(createdList.id);
+        } catch (cleanupError) {
+          console.warn('Falha ao limpar lista duplicada incompleta:', cleanupError);
+        }
+        throw new Error(error.message || 'Erro ao duplicar os itens da lista. A lista original foi preservada.');
+      }
+    }
+
+    return {
+      ...createdList,
+      itemCount: itemsToClone.length
+    };
   }
 
   // =========================================================================
@@ -996,18 +1470,19 @@ export class SupabaseRepository extends StorageRepository {
       throw new Error('Entre na sua conta Supabase para usar recursos de busca online e localização.');
     }
 
-    const token = await this._ensureFreshToken();
-
     try {
-      const response = await this._fetch(`${this._config.url}/functions/v1/intelligence-gateway`, {
-        method: 'POST',
-        headers: {
-          apikey: this._config.anonKey,
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ action, ...payload })
-      });
+      const response = await this._authorizedFetch(
+        `${this._config.url}/functions/v1/intelligence-gateway`,
+        (token) => ({
+          method: 'POST',
+          headers: {
+            apikey: this._config.anonKey,
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ action, ...payload })
+        })
+      );
 
       const text = await response.text();
       const parsed = text ? JSON.parse(text) : null;
@@ -1030,18 +1505,19 @@ export class SupabaseRepository extends StorageRepository {
    * @param {Record<string, unknown>} payload
    */
   async _invokeShareGateway(payload) {
-    const token = await this._ensureFreshToken();
-
     try {
-      const response = await this._fetch(`${this._config.url}/functions/v1/share-gateway`, {
-        method: 'POST',
-        headers: {
-          apikey: this._config.anonKey,
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(payload)
-      });
+      const response = await this._authorizedFetch(
+        `${this._config.url}/functions/v1/share-gateway`,
+        (token) => ({
+          method: 'POST',
+          headers: {
+            apikey: this._config.anonKey,
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(payload)
+        })
+      );
 
       const text = await response.text();
       const parsed = text ? JSON.parse(text) : null;
@@ -1157,7 +1633,7 @@ export class SupabaseRepository extends StorageRepository {
   subscribeToList(listId, onChange) {
     this._closeRealtimeSocket();
 
-    if (!this._useCloud() || !this._WebSocket || !listId) {
+    if (!this.isAuthenticated() || !this._WebSocket || !listId) {
       return () => {};
     }
 

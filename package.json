@@ -1,10 +1,11 @@
 {
   "name": "mercado-checklist-2.0",
   "version": "1.0.0",
+  "type": "module",
   "description": "Aplicativo híbrido (Web + Android/Capacitor) de checklist de compras de supermercado com cálculo em tempo real, persistência local, compartilhamento via WhatsApp e exportação em PDF.",
   "scripts": {
     "build:env": "node scripts/build-env.mjs",
-    "prepare:vendor": "node -e \"const fs=require('fs');fs.mkdirSync('www/vendor',{recursive:true});fs.copyFileSync('node_modules/jspdf/dist/jspdf.umd.min.js','www/vendor/jspdf.umd.min.js');\"",
+    "prepare:vendor": "node --input-type=module -e \"import fs from 'node:fs';fs.mkdirSync('www/vendor',{recursive:true});fs.copyFileSync('node_modules/jspdf/dist/jspdf.umd.min.js','www/vendor/jspdf.umd.min.js');\"",
     "build": "npm run build:env && npm run prepare:vendor",
     "postinstall": "npm run build",
     "dev": "npm run build:env && npx serve www",

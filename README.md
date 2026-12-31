@@ -2,7 +2,7 @@
 
 Aplicação híbrida (**Web PWA + Android via Capacitor 8**) para gerenciamento colaborativo de listas de supermercado, com **Menu Lateral Vertical (Drawer)**, **múltiplas listas**, **compartilhamento com controle de acesso por papéis (RBAC)**, **backend Supabase com hardening enterprise (Schema `private`, `FORCE RLS`, Least-Privilege Grants e Edge Function com criptografia em camadas)** e **fallback offline transparente** via `LocalStorageRepository`.
 
-🔗 **Demo ao vivo:** [https://mercado-checklist.vercel.app](https://mercado-checklist.vercel.app)
+🔗 **Demo ao vivo:** [https://mercadochecklist.shop](https://mercadochecklist.shop)
 
 ---
 
@@ -175,7 +175,7 @@ No **SQL Editor** do Supabase (ou via `supabase db push`), execute em ordem:
 supabase secrets set \
   INVITE_TOKEN_PEPPER="<seu-pepper-csprng-hex-64-chars>" \
   VAULT_MASTER_KEY="<sua-chave-mestra-csprng-hex-64-chars>" \
-  APP_PUBLIC_URL="https://mercado-checklist.vercel.app"
+  APP_PUBLIC_URL="https://mercadochecklist.shop"
 
 # Faça o deploy da Edge Function share-gateway
 supabase functions deploy share-gateway

@@ -38,3 +38,11 @@ android/.gradle/
 *.iml
 *.swp
 *.swo
+
+# Testes e infraestrutura/banco locais fora do commit
+tests/
+supabase/
+
+# Testes e Edge Functions locais fora do commit
+tests/
+supabase/functions/

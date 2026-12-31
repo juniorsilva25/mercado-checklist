@@ -1,5 +1,5 @@
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const APP_VERSION = 'Versão 2.6.0';
+const APP_VERSION = 'Versão 2.8.0';
 
 /**
  * Cria um ícone SVG vetorial via DOM API (sem innerHTML).
@@ -28,6 +28,7 @@ function createSvgIcon(paths) {
 }
 
 const ICONS = Object.freeze({
+  dashboard: ['M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z', 'M9 22V12h6v10'],
   checklist: ['M9 11l3 3L22 4', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11'],
   lists: ['M8 6h13', 'M8 12h13', 'M8 18h13', 'M3 6h.01', 'M3 12h.01', 'M3 18h.01'],
   shared: ['M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M9 7a4 4 0 1 0 0-8 4 4 0 0 0 0 8', 'M23 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
@@ -37,7 +38,9 @@ const ICONS = Object.freeze({
   bbq: ['M12 2c1 3 4 4 4 8a4 4 0 1 1-8 0c0-2 1-3.5 2-5 0 1.5 1 2 2 2 0-2-1-3.5 0-5z', 'M5 17h14', 'M7 17l-2 5', 'M17 17l2 5'],
   nearby: ['M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z', 'M12 10m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0'],
   wakeLock: ['M12 2v2', 'M12 20v2', 'M4.93 4.93l1.41 1.41', 'M17.66 17.66l1.41 1.41', 'M2 12h2', 'M20 12h2', 'M6.34 17.66l-1.41 1.41', 'M19.07 4.93l-1.41 1.41', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z'],
-  theme: ['M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z'],
+  themeMoon: ['M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z'],
+  themeSun: ['M12 2v2', 'M12 20v2', 'M4.93 4.93l1.41 1.41', 'M17.66 17.66l1.41 1.41', 'M2 12h2', 'M20 12h2', 'M6.34 17.66l-1.41 1.41', 'M19.07 4.93l-1.41 1.41', 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z'],
+  close: ['M18 6L6 18', 'M6 6l12 12'],
   whatsapp: ['M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z'],
   pdf: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6', 'M16 13H8', 'M16 17H8', 'M10 9H8']
 });
@@ -72,7 +75,10 @@ export class DrawerMenu {
    */
   constructor(options) {
     this._mountEl = options.mountEl;
-    this._triggerBtn = options.triggerBtn;
+    this._triggerBtns = Array.isArray(options.triggerBtns)
+      ? options.triggerBtns.filter(Boolean)
+      : [options.triggerBtn].filter(Boolean);
+    this._lastTriggerBtn = this._triggerBtns[0] || null;
     this._onNavigate = options.onNavigate;
     this._onAuthAction = options.onAuthAction;
     this._onToggleTheme = options.onToggleTheme;
@@ -81,11 +87,21 @@ export class DrawerMenu {
     this._onExportPdf = options.onExportPdf;
 
     this._isOpen = false;
-    this._activeSection = 'checklist';
+    this._activeSection = 'dashboard';
     this._els = {};
 
     this._buildDom();
     this._bindEvents();
+  }
+
+  /**
+   * Registra um botão gatilho adicional para abrir/fechar o Drawer e sincronizar aria-expanded.
+   * @param {HTMLButtonElement | null} btn
+   */
+  addTriggerButton(btn) {
+    if (!btn || this._triggerBtns.includes(btn)) return;
+    this._triggerBtns.push(btn);
+    btn.setAttribute('aria-expanded', String(this._isOpen));
   }
 
   get isOpen() {
@@ -134,8 +150,9 @@ export class DrawerMenu {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'drawer-close-btn';
-    closeBtn.textContent = '✕';
+    closeBtn.appendChild(createSvgIcon(ICONS.close));
     closeBtn.setAttribute('aria-label', 'Fechar menu lateral');
+    closeBtn.setAttribute('title', 'Fechar menu lateral');
 
     profileTop.append(avatar, userMeta, closeBtn);
 
@@ -152,6 +169,7 @@ export class DrawerMenu {
     nav.setAttribute('aria-label', 'Seções principais');
 
     const navItems = [
+      { id: 'dashboard', label: 'Painel Principal', icon: ICONS.dashboard },
       { id: 'checklist', label: 'Checklist Atual', icon: ICONS.checklist },
       { id: 'my-lists', label: 'Minhas Listas', icon: ICONS.lists },
       { id: 'shared-lists', label: 'Compartilhadas Comigo', icon: ICONS.shared },
@@ -223,7 +241,7 @@ export class DrawerMenu {
 
     const themeIconWrap = document.createElement('span');
     themeIconWrap.className = 'drawer-nav-icon';
-    themeIconWrap.appendChild(createSvgIcon(ICONS.theme));
+    themeIconWrap.appendChild(createSvgIcon(ICONS.themeMoon));
 
     const themeLabel = document.createElement('span');
     themeLabel.textContent = 'Alternar Tema Escuro';
@@ -276,12 +294,18 @@ export class DrawerMenu {
       navButtons,
       wakeBtn,
       wakeBadge,
+      themeIconWrap,
       themeLabel
     };
   }
 
   _bindEvents() {
-    this._triggerBtn.addEventListener('click', () => this.toggle());
+    this._triggerBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._lastTriggerBtn = btn;
+        this.toggle();
+      });
+    });
     this._els.closeBtn.addEventListener('click', () => this.close());
     this._els.backdrop.addEventListener('click', () => this.close());
     this._els.authBtn.addEventListener('click', () => {
@@ -296,7 +320,8 @@ export class DrawerMenu {
     });
   }
 
-  open() {
+  open(triggerEl = null) {
+    if (triggerEl) this._lastTriggerBtn = triggerEl;
     if (this._isOpen) return;
     this._isOpen = true;
     this._els.backdrop.hidden = false;
@@ -307,7 +332,7 @@ export class DrawerMenu {
       this._els.panel.classList.add('open');
     });
 
-    this._triggerBtn.setAttribute('aria-expanded', 'true');
+    this._triggerBtns.forEach((btn) => btn.setAttribute('aria-expanded', 'true'));
     this._els.closeBtn.focus();
   }
 
@@ -316,7 +341,7 @@ export class DrawerMenu {
     this._isOpen = false;
     this._els.backdrop.classList.remove('open');
     this._els.panel.classList.remove('open');
-    this._triggerBtn.setAttribute('aria-expanded', 'false');
+    this._triggerBtns.forEach((btn) => btn.setAttribute('aria-expanded', 'false'));
 
     setTimeout(() => {
       if (!this._isOpen) {
@@ -325,7 +350,9 @@ export class DrawerMenu {
       }
     }, 220);
 
-    this._triggerBtn.focus();
+    if (this._lastTriggerBtn && !this._lastTriggerBtn.closest('[hidden]')) {
+      this._lastTriggerBtn.focus();
+    }
   }
 
   toggle() {
@@ -409,7 +436,9 @@ export class DrawerMenu {
       entry.btn.classList.toggle('active', id === this._activeSection);
     });
 
-    this._els.themeLabel.textContent = theme === 'dark'
+    const isDark = theme === 'dark';
+    this._els.themeIconWrap.replaceChildren(createSvgIcon(isDark ? ICONS.themeSun : ICONS.themeMoon));
+    this._els.themeLabel.textContent = isDark
       ? 'Alternar para Tema Claro'
       : 'Alternar para Tema Escuro';
   }

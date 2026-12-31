@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self';">
   <meta name="description" content="Checklist inteligente de supermercado com múltiplas listas, compartilhamento com RBAC, orçamento, WhatsApp, PDF e suporte offline (PWA).">
-  <meta name="theme-color" content="#F8F8F6">
+  <meta name="theme-color" content="#F5F6F4">
   <title>Mercado Checklist</title>
+  <link rel="canonical" href="https://mercadochecklist.shop/">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
   <link rel="stylesheet" href="./css/styles.css">
@@ -14,10 +15,106 @@
   <script type="module" src="./js/app.js"></script>
 </head>
 <body>
+  <!-- Tela Dedicada de Login / Cadastro (Auth Gate em Tela Cheia) -->
+  <section id="auth-screen" class="auth-screen" aria-labelledby="auth-screen-title" hidden>
+    <div class="auth-topbar">
+      <div class="auth-brand">
+        <span id="auth-brand-icon" class="auth-brand-icon" aria-hidden="true"></span>
+        <span class="auth-brand-name">Mercado Checklist</span>
+      </div>
+      <button
+        type="button"
+        id="btn-auth-theme-toggle"
+        class="btn-theme"
+        aria-label="Alternar tema claro/escuro"
+        title="Alternar tema claro/escuro"
+      >
+        <span id="auth-theme-icon" class="btn-svg-slot" aria-hidden="true"></span>
+      </button>
+    </div>
+
+    <div class="auth-card">
+      <header class="auth-header">
+        <h1 id="auth-screen-title" class="auth-headline">Bem-vindo de volta</h1>
+        <p id="auth-screen-subtitle" class="auth-subtitle">Entre com suas credenciais para acessar suas listas</p>
+      </header>
+
+      <div id="auth-invite-banner" class="info-box info-box-accent" hidden>
+        Você recebeu um convite para uma lista compartilhada. Entre ou crie sua conta para aceitar o acesso automaticamente.
+      </div>
+
+      <div id="auth-feedback-banner" class="auth-feedback" role="status" hidden></div>
+
+      <div id="auth-config-notice" class="info-box" hidden>
+        As variáveis <code>SUPABASE_URL</code> e <code>SUPABASE_ANON_KEY</code> ainda não foram configuradas no <code>.env</code> (via <code>npm run build:env</code>). Você pode continuar usando normalmente no Modo Local offline.
+      </div>
+
+      <form id="auth-form" class="auth-form" novalidate>
+        <div id="auth-name-group" class="auth-field" hidden>
+          <label for="auth-name" class="auth-label">Nome completo</label>
+          <div class="auth-input-wrap">
+            <span id="auth-icon-name" class="auth-input-icon" aria-hidden="true"></span>
+            <input type="text" id="auth-name" class="auth-input" placeholder="Digite seu nome completo" autocomplete="name">
+          </div>
+        </div>
+
+        <div class="auth-field">
+          <label for="auth-email" class="auth-label">E-mail</label>
+          <div class="auth-input-wrap">
+            <span id="auth-icon-email" class="auth-input-icon" aria-hidden="true"></span>
+            <input type="email" id="auth-email" class="auth-input" placeholder="Digite seu e-mail" autocomplete="email" required>
+          </div>
+        </div>
+
+        <div class="auth-field">
+          <label for="auth-password" class="auth-label">Senha</label>
+          <div class="auth-input-wrap has-trailing-action">
+            <span id="auth-icon-password" class="auth-input-icon" aria-hidden="true"></span>
+            <input type="password" id="auth-password" class="auth-input" placeholder="Digite sua senha" autocomplete="current-password" required>
+            <button
+              type="button"
+              id="btn-auth-toggle-password"
+              class="auth-input-toggle"
+              aria-label="Mostrar senha"
+              aria-pressed="false"
+              title="Mostrar ou ocultar senha"
+            ></button>
+          </div>
+        </div>
+
+        <button type="submit" id="btn-auth-submit" class="auth-btn-primary">Entrar</button>
+      </form>
+
+      <div id="auth-oauth-section" class="auth-oauth-section">
+        <div class="auth-divider" aria-hidden="true">
+          <span>ou</span>
+        </div>
+        <button type="button" id="btn-auth-google" class="auth-btn-google" aria-label="Continuar com Google"></button>
+      </div>
+
+      <footer class="auth-footer">
+        <p id="auth-forgot-row" class="auth-footer-line">
+          <span>Esqueceu sua senha? </span>
+          <button type="button" id="btn-auth-forgot" class="auth-link-action">Redefinir senha</button>
+        </p>
+        <p class="auth-footer-line">
+          <span id="auth-switch-text">Não tem conta? </span>
+          <button type="button" id="btn-auth-switch-mode" class="auth-link-action">Criar conta</button>
+        </p>
+        <button type="button" id="btn-auth-cancel" class="btn-secondary auth-local-btn" hidden>Continuar no Modo Local</button>
+      </footer>
+    </div>
+  </section>
+
   <!-- Montagem dinâmica do Menu Lateral Vertical (DrawerMenu.js) -->
   <div id="drawer-mount"></div>
 
-  <main class="app-container">
+  <main id="app-shell" class="app-container" hidden>
+    <!-- Painel Principal (tela inicial pós-login) -->
+    <section id="dashboard-view" class="dashboard-view" aria-label="Painel Principal" hidden></section>
+
+    <!-- Visualização de Checklist da Lista Ativa -->
+    <section id="checklist-view" class="checklist-view" aria-label="Checklist da lista ativa" hidden>
     <header class="app-header">
       <div class="header-left">
         <button
@@ -25,9 +122,22 @@
           id="btn-drawer-open"
           class="btn-hamburger"
           aria-label="Abrir menu lateral"
+          title="Abrir menu lateral"
           aria-controls="drawer-panel"
           aria-expanded="false"
-        >☰</button>
+        >
+          <span id="drawer-open-icon" class="btn-svg-slot" aria-hidden="true"></span>
+        </button>
+        <button
+          type="button"
+          id="btn-back-dashboard"
+          class="btn-back-dashboard"
+          aria-label="Voltar ao Painel Principal"
+          title="Voltar ao Painel Principal"
+        >
+          <span id="icon-back-dashboard" class="btn-svg-slot" aria-hidden="true"></span>
+          <span>Painel</span>
+        </button>
         <div class="header-title-wrap">
           <div class="header-title-row">
             <h1 id="active-list-title" class="app-title">Mercado Checklist</h1>
@@ -36,8 +146,14 @@
           <p id="header-subtitle" class="app-subtitle">Organize suas compras em tempo real</p>
         </div>
       </div>
-      <button type="button" id="btn-theme-toggle" class="btn-theme" aria-label="Alternar tema">
-        <span id="theme-icon" aria-hidden="true">🌙</span>
+      <button
+        type="button"
+        id="btn-theme-toggle"
+        class="btn-theme"
+        aria-label="Alternar tema claro/escuro"
+        title="Alternar tema claro/escuro"
+      >
+        <span id="theme-icon" class="btn-svg-slot" aria-hidden="true"></span>
       </button>
     </header>
 
@@ -109,7 +225,10 @@
           </div>
         </div>
 
-        <button type="submit" class="btn-primary">+ Adicionar à lista</button>
+        <button type="submit" id="btn-add-submit" class="btn-primary btn-with-icon">
+          <span id="icon-add-submit" class="btn-svg-slot" aria-hidden="true"></span>
+          <span>Adicionar à lista</span>
+        </button>
       </form>
     </section>
 
@@ -117,7 +236,9 @@
     <section class="card controls-stack" aria-label="Busca e filtros">
       <div class="search-wrap">
         <input type="search" id="search-input" placeholder="Buscar item ou categoria..." aria-label="Buscar item ou categoria">
-        <button type="button" id="btn-clear-search" class="btn-clear-search" aria-label="Limpar busca" hidden>✕</button>
+        <button type="button" id="btn-clear-search" class="btn-clear-search" aria-label="Limpar busca" title="Limpar busca" hidden>
+          <span id="icon-clear-search" class="btn-svg-slot" aria-hidden="true"></span>
+        </button>
       </div>
 
       <div class="filter-tabs" role="group" aria-label="Filtrar por status">
@@ -149,8 +270,15 @@
 
     <!-- Ações de Exportação -->
     <section class="actions-row" aria-label="Exportar lista">
-      <button type="button" id="btn-share" class="btn-action btn-share">Compartilhar WhatsApp</button>
-      <button type="button" id="btn-pdf" class="btn-action btn-pdf">Gerar PDF</button>
+      <button type="button" id="btn-share" class="btn-action btn-share btn-with-icon">
+        <span id="icon-btn-share" class="btn-svg-slot" aria-hidden="true"></span>
+        <span>Compartilhar WhatsApp</span>
+      </button>
+      <button type="button" id="btn-pdf" class="btn-action btn-pdf btn-with-icon">
+        <span id="icon-btn-pdf" class="btn-svg-slot" aria-hidden="true"></span>
+        <span>Gerar PDF</span>
+      </button>
+    </section>
     </section>
   </main>
 
@@ -269,58 +397,6 @@
       <div class="modal-actions">
         <button type="button" id="btn-share-close" class="btn-secondary">Fechar</button>
       </div>
-    </div>
-  </div>
-
-  <!-- Modal de Autenticação (Entrar / Criar Conta) -->
-  <div id="auth-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" hidden>
-    <div class="modal-card">
-      <h2 id="auth-modal-title" class="modal-title">Conta na Nuvem (Supabase)</h2>
-      <p class="modal-subtitle">Sincronize suas listas e colabore em tempo real.</p>
-
-      <div id="auth-invite-banner" class="info-box info-box-accent" hidden>
-        Você recebeu um convite para uma lista compartilhada! Entre ou crie sua conta para aceitar o acesso automaticamente.
-      </div>
-
-      <div id="auth-feedback-banner" class="info-box info-box-success" role="status" hidden></div>
-
-      <div id="auth-config-notice" class="info-box" hidden>
-        As variáveis <code>SUPABASE_URL</code> e <code>SUPABASE_ANON_KEY</code> ainda não foram configuradas no <code>.env</code> (via <code>npm run build:env</code>). Você pode continuar usando normalmente no Modo Local offline.
-      </div>
-
-      <div id="auth-oauth-section" class="auth-oauth-section" hidden>
-        <button type="button" id="btn-auth-google" class="btn-google" aria-label="Continuar com Google"></button>
-        <div class="auth-divider" aria-hidden="true">
-          <span>ou continue com e-mail</span>
-        </div>
-      </div>
-
-      <div class="modal-tabs" role="tablist">
-        <button type="button" id="tab-auth-signin" class="modal-tab active" role="tab">Entrar</button>
-        <button type="button" id="tab-auth-signup" class="modal-tab" role="tab">Criar Conta</button>
-      </div>
-
-      <form id="auth-form" class="form-grid" novalidate>
-        <div id="auth-name-group" hidden>
-          <label for="auth-name" class="field-label">Nome completo</label>
-          <input type="text" id="auth-name" placeholder="Seu nome" autocomplete="name">
-        </div>
-        <div>
-          <label for="auth-email" class="field-label">E-mail</label>
-          <input type="email" id="auth-email" placeholder="voce@exemplo.com" autocomplete="email" required>
-        </div>
-        <div>
-          <div class="field-label-row">
-            <label for="auth-password" class="field-label">Senha</label>
-            <button type="button" id="btn-auth-forgot" class="btn-link btn-forgot-password">Esqueci minha senha</button>
-          </div>
-          <input type="password" id="auth-password" placeholder="Mínimo 6 caracteres" autocomplete="current-password" required>
-        </div>
-        <div class="modal-actions">
-          <button type="button" id="btn-auth-cancel" class="btn-secondary">Continuar local</button>
-          <button type="submit" id="btn-auth-submit" class="btn-primary">Entrar</button>
-        </div>
-      </form>
     </div>
   </div>
 
