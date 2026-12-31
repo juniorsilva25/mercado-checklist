@@ -23,7 +23,7 @@ import { DashboardUI } from './DashboardUI.js';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ACTIVITY_THROTTLE_MS = 30_000;
 const GOOGLE_AUTH_RESET_TIMEOUT_MS = 3_500;
-const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
+const IOS_STANDALONE_GOOGLE_NOTICE = "No atalho da tela inicial do iPhone, entre com E-mail e Senha (se criou sua conta com Google, use 'Redefinir senha' para criar uma senha) ou abra no navegador.";
 
 /**
  * Cria um ícone SVG linear vetorial via DOM API (zero innerHTML).
@@ -418,6 +418,13 @@ export class ChecklistUI {
       this._dom.authSubmitBtn.setAttribute('aria-busy', 'false');
       this._dom.authSubmitBtn.textContent = this._authMode === 'signup' ? 'Criar conta' : 'Entrar';
     }
+
+    // Garante que os campos de digitação manual nunca fiquem bloqueados ou somente leitura
+    [this._dom.authNameInput, this._dom.authEmailInput, this._dom.authPasswordInput].forEach((input) => {
+      if (!input) return;
+      input.disabled = false;
+      input.readOnly = false;
+    });
   }
 
   _closeAllModals() {
@@ -2263,6 +2270,7 @@ export class ChecklistUI {
   }
 
   _showAuthScreen(mode = 'signin') {
+    this._closeAllModals();
     this._showAuthFeedback('');
     this._setAuthMode(mode);
     const configured = this._repo.isCloudConfigured();
@@ -2279,7 +2287,7 @@ export class ChecklistUI {
     if (this._dom.appShell) this._dom.appShell.hidden = true;
     if (this._dom.authScreen) this._dom.authScreen.hidden = false;
 
-    if (configured) {
+    if (configured && !this._isIosStandalonePwa()) {
       (mode === 'signup' ? this._dom.authNameInput : this._dom.authEmailInput).focus();
     }
   }
@@ -2288,144 +2296,38 @@ export class ChecklistUI {
     const byMedia = typeof window !== 'undefined'
       && typeof window.matchMedia === 'function'
       && window.matchMedia('(display-mode: standalone)').matches;
+    const byWindowNav = typeof window !== 'undefined' && window.navigator?.standalone === true;
     const byIosNavigator = typeof navigator !== 'undefined' && navigator.standalone === true;
-    return Boolean(byMedia || byIosNavigator);
+    return Boolean(byMedia || byWindowNav || byIosNavigator);
   }
 
   _isIosDevice() {
-    if (typeof navigator === 'undefined') return false;
-    const ua = navigator.userAgent || '';
+    const nav = (typeof window !== 'undefined' && window.navigator) || (typeof navigator !== 'undefined' ? navigator : null);
+    if (!nav) return false;
+    const ua = nav.userAgent || '';
     return /iPad|iPhone|iPod/i.test(ua)
-      || (navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints) > 1);
+      || (nav.platform === 'MacIntel' && Number(nav.maxTouchPoints) > 1);
+  }
+
+  _isIosStandalonePwa() {
+    const byWindowNav = typeof window !== 'undefined' && window.navigator?.standalone === true;
+    const byGlobalNav = typeof navigator !== 'undefined' && navigator.standalone === true;
+    return Boolean(byWindowNav || byGlobalNav || (this._isStandalonePwa() && this._isIosDevice()));
   }
 
   _updateAuthPwaHint() {
     const hintEl = this._dom.authPwaHint;
     if (!hintEl) return;
 
-    const googleClientId = typeof this._repo.getGoogleClientId === 'function'
-      ? this._repo.getGoogleClientId()
-      : '';
-    const showIosHint = this._repo.isCloudConfigured()
-      && this._isStandalonePwa()
-      && this._isIosDevice()
-      && !googleClientId;
+    const showIosHint = this._repo.isCloudConfigured() && this._isIosStandalonePwa();
 
     if (showIosHint) {
-      hintEl.textContent = 'No ícone da tela inicial (iOS), use E-mail e Senha acima ou abra no navegador Safari para entrar com Google.';
+      hintEl.textContent = IOS_STANDALONE_GOOGLE_NOTICE;
       hintEl.hidden = false;
     } else {
       hintEl.textContent = '';
       hintEl.hidden = true;
     }
-  }
-
-  async _createGisNoncePair() {
-    if (typeof crypto === 'undefined' || !crypto.getRandomValues || !crypto.subtle) {
-      return { rawNonce: '', hashedNonce: '' };
-    }
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    const rawNonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawNonce));
-    const hashedNonce = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-    return { rawNonce, hashedNonce };
-  }
-
-  _loadGoogleIdentityScript() {
-    if (typeof window !== 'undefined' && window.google?.accounts?.id) {
-      return Promise.resolve(window.google.accounts.id);
-    }
-    if (typeof document === 'undefined') {
-      return Promise.reject(new Error('Ambiente sem DOM para carregar Google Identity Services.'));
-    }
-
-    return new Promise((resolve, reject) => {
-      const existing = document.querySelector(`script[src="${GIS_SCRIPT_URL}"]`);
-      if (existing && window.google?.accounts?.id) {
-        resolve(window.google.accounts.id);
-        return;
-      }
-
-      const script = existing || document.createElement('script');
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          reject(new Error('Tempo esgotado ao carregar autenticação Google.'));
-        }
-      }, 6000);
-
-      const finishOk = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (window.google?.accounts?.id) {
-          resolve(window.google.accounts.id);
-        } else {
-          reject(new Error('Serviço de identidade do Google indisponível.'));
-        }
-      };
-
-      const finishErr = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(new Error('Não foi possível carregar o login do Google. Verifique sua conexão.'));
-      };
-
-      script.addEventListener('load', finishOk, { once: true });
-      script.addEventListener('error', finishErr, { once: true });
-
-      if (!existing) {
-        script.src = GIS_SCRIPT_URL;
-        script.async = true;
-        script.defer = true;
-        document.head.appendChild(script);
-      }
-    });
-  }
-
-  async _signInWithGoogleGis(clientId) {
-    const gisId = await this._loadGoogleIdentityScript();
-    const { rawNonce, hashedNonce } = await this._createGisNoncePair();
-
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const finalize = (fn, value) => {
-        if (settled) return;
-        settled = true;
-        fn(value);
-      };
-
-      gisId.initialize({
-        client_id: clientId,
-        nonce: hashedNonce || undefined,
-        ux_mode: 'popup',
-        callback: async (response) => {
-          try {
-            if (!response || !response.credential) {
-              finalize(reject, new Error('Credencial Google não recebida.'));
-              return;
-            }
-            const user = await this._repo.signInWithGoogleIdToken(response.credential, rawNonce || undefined);
-            finalize(resolve, user);
-          } catch (error) {
-            finalize(reject, error);
-          }
-        }
-      });
-
-      gisId.prompt((notification) => {
-        if (!notification) return;
-        const skipped = (typeof notification.isNotDisplayed === 'function' && notification.isNotDisplayed())
-          || (typeof notification.isSkippedMoment === 'function' && notification.isSkippedMoment())
-          || (typeof notification.isDismissedMoment === 'function' && notification.isDismissedMoment());
-        if (skipped) {
-          finalize(resolve, null);
-        }
-      });
-    });
   }
 
   _openAuthModal(mode = 'signin') {
@@ -2440,19 +2342,15 @@ export class ChecklistUI {
 
     if (this._isGoogleRedirecting) return;
 
-    const standalone = this._isStandalonePwa();
-    const googleClientId = typeof this._repo.getGoogleClientId === 'function'
-      ? this._repo.getGoogleClientId()
-      : '';
-
-    // Em PWA standalone no iOS sem GOOGLE_CLIENT_ID configurado, orienta sem travar a tela
-    if (standalone && this._isIosDevice() && !googleClientId) {
+    // No iOS instalado na Tela Inicial (standalone), não dispara redirecionamento externo
+    // nem popup GIS (evitando erro 400 em accounts.google.com/gis_transform).
+    if (this._isIosStandalonePwa()) {
       this._updateAuthPwaHint();
-      this._showAuthFeedback(
-        'No app instalado no iOS, entre com E-mail e Senha acima ou abra no navegador Safari para entrar com Google.',
-        'warning'
-      );
+      this._showAuthFeedback(IOS_STANDALONE_GOOGLE_NOTICE, 'warning');
       this._resetAuthLoadingState();
+      if (this._dom.authEmailInput && typeof this._dom.authEmailInput.focus === 'function') {
+        this._dom.authEmailInput.focus();
+      }
       return;
     }
 
@@ -2469,24 +2367,6 @@ export class ChecklistUI {
           this._resetAuthLoadingState();
         }
       }, GOOGLE_AUTH_RESET_TIMEOUT_MS);
-
-      if (standalone && googleClientId) {
-        const user = await this._signInWithGoogleGis(googleClientId);
-        this._resetAuthLoadingState();
-
-        if (!user) {
-          return;
-        }
-
-        this.showToast(`Conectado como ${user.fullName}.`, 'success');
-        this._showAppShell();
-        if (this._pendingInviteToken) {
-          await this._redeemPendingInvite();
-        } else {
-          await this._openDashboard();
-        }
-        return;
-      }
 
       await this._repo.signInWithGoogle({ inviteToken: this._pendingInviteToken });
     } catch (error) {

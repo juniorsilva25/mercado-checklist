@@ -44,18 +44,27 @@ async function createPkcePair() {
   return { verifier, challenge };
 }
 
+export function sanitizeGoogleClientId(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || !trimmed.endsWith('.apps.googleusercontent.com')) {
+    return '';
+  }
+  return trimmed;
+}
+
 /**
  * Carrega a configuração de runtime gerada por `scripts/build-env.mjs`
  * (`www/js/config/runtimeConfig.js`). Caso não esteja configurada, retorna null
  * para operar de forma transparente no fallback offline (`LocalStorageRepository`).
- * @returns {Promise<{ url: string, anonKey: string } | null>}
+ * @returns {Promise<{ url: string, anonKey: string, googleClientId: string } | null>}
  */
 export async function loadSupabaseConfig() {
   try {
     const mod = await import('../config/runtimeConfig.js');
     const url = typeof mod.supabaseUrl === 'string' ? mod.supabaseUrl.trim().replace(/\/+$/, '') : '';
     const anonKey = typeof mod.supabaseAnonKey === 'string' ? mod.supabaseAnonKey.trim() : '';
-    const googleClientId = typeof mod.googleClientId === 'string' ? mod.googleClientId.trim() : '';
+    const googleClientId = sanitizeGoogleClientId(mod.googleClientId);
     const configured = Boolean(mod.isConfigured && url && anonKey);
 
     if (configured) {
@@ -129,7 +138,7 @@ export class SupabaseRepository extends StorageRepository {
   }
 
   getGoogleClientId() {
-    return typeof this._config?.googleClientId === 'string' ? this._config.googleClientId.trim() : '';
+    return sanitizeGoogleClientId(this._config?.googleClientId);
   }
 
   _hasPersistedSession(session = this._session) {
