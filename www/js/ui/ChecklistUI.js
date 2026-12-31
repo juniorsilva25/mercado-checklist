@@ -21,6 +21,7 @@ import { DashboardUI } from './DashboardUI.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ACTIVITY_THROTTLE_MS = 30_000;
+const GOOGLE_AUTH_RESET_TIMEOUT_MS = 8_000;
 
 /**
  * Cria um ícone SVG linear vetorial via DOM API (zero innerHTML).
@@ -148,6 +149,9 @@ export class ChecklistUI {
     this._listsTab = 'own';
     this._authMode = 'signin';
     this._authPasswordVisible = false;
+    this._isAuthSubmitting = false;
+    this._isGoogleRedirecting = false;
+    this._googleAuthResetTimer = null;
     this._pendingInviteToken = null;
     this._theme = 'light';
     this._drawer = null;
@@ -312,10 +316,23 @@ export class ChecklistUI {
   }
 
   _bindActivityTracking() {
-    if (typeof document === 'undefined' || typeof this._repo.touchActivity !== 'function') return;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pageshow', (event) => {
+        const isAuthVisible = Boolean(this._dom.authScreen && !this._dom.authScreen.hidden);
+        if (event?.persisted || isAuthVisible) {
+          this._resetAuthLoadingState();
+        }
+      });
+
+      window.addEventListener('pagehide', () => {
+        this._clearGoogleAuthResetTimer();
+      });
+    }
+
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
 
     const recordInteraction = () => {
-      if (!this._repo.isAuthenticated()) return;
+      if (typeof this._repo.touchActivity !== 'function' || !this._repo.isAuthenticated()) return;
       const now = Date.now();
       if (now - this._lastActivityTick < ACTIVITY_THROTTLE_MS) return;
       this._lastActivityTick = now;
@@ -326,8 +343,20 @@ export class ChecklistUI {
     document.addEventListener('keydown', recordInteraction, { passive: true });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
-      // Nunca dispara alerta de expiração na tela de login ou sem sessão ativa
-      if (this._dom.authScreen && !this._dom.authScreen.hidden) return;
+
+      // Ao retornar para a tela de login (ex.: cancelar escolha de conta Google no iOS/PWA),
+      // restaura o botão caso esteja preso no estado de redirecionamento.
+      if (this._dom.authScreen && !this._dom.authScreen.hidden) {
+        const isStuckGoogleBtn = this._isGoogleRedirecting
+          || this._dom.authGoogleBtn?.getAttribute('aria-busy') === 'true'
+          || (this._repo.isCloudConfigured() && Boolean(this._dom.authGoogleBtn?.disabled));
+
+        if (!this._isAuthSubmitting && isStuckGoogleBtn) {
+          this._resetAuthLoadingState();
+        }
+        return;
+      }
+
       if (!this._repo.isCloudConfigured()) return;
 
       if (typeof this._repo.checkInactivityOnResume === 'function') {
@@ -337,6 +366,36 @@ export class ChecklistUI {
         }
       }
     });
+  }
+
+  _clearGoogleAuthResetTimer() {
+    if (this._googleAuthResetTimer !== null) {
+      clearTimeout(this._googleAuthResetTimer);
+      this._googleAuthResetTimer = null;
+    }
+  }
+
+  /**
+   * Restaura o estado interativo dos botões da Tela de Login (ex.: retorno via bfcache
+   * ou cancelamento da tela de escolha de conta do Google no mobile/iOS).
+   */
+  _resetAuthLoadingState() {
+    this._clearGoogleAuthResetTimer();
+    this._isGoogleRedirecting = false;
+
+    const configured = this._repo.isCloudConfigured();
+
+    if (this._dom.authGoogleBtn) {
+      this._dom.authGoogleBtn.disabled = !configured;
+      this._dom.authGoogleBtn.setAttribute('aria-busy', 'false');
+      this._buildGoogleAuthButton('Continuar com Google');
+    }
+
+    if (this._dom.authSubmitBtn && !this._isAuthSubmitting) {
+      this._dom.authSubmitBtn.disabled = !configured;
+      this._dom.authSubmitBtn.setAttribute('aria-busy', 'false');
+      this._dom.authSubmitBtn.textContent = this._authMode === 'signup' ? 'Criar conta' : 'Entrar';
+    }
   }
 
   _closeAllModals() {
@@ -2142,12 +2201,10 @@ export class ChecklistUI {
 
     this._dom.authConfigNotice.hidden = configured;
     this._dom.authOauthSection.hidden = !configured;
-    this._dom.authGoogleBtn.disabled = !configured;
     this._dom.authForgotRow.hidden = !configured || this._authMode !== 'signin';
-    this._buildGoogleAuthButton('Continuar com Google');
     this._dom.authInviteBanner.hidden = !this._pendingInviteToken;
-    this._dom.authSubmitBtn.disabled = !configured;
     this._dom.authCancelBtn.hidden = configured;
+    this._resetAuthLoadingState();
 
     // Quando o Auth Gate está ativo, oculta completamente a aplicação principal
     if (this._dom.appShell) this._dom.appShell.hidden = true;
@@ -2168,14 +2225,25 @@ export class ChecklistUI {
       return;
     }
 
+    if (this._isGoogleRedirecting) return;
+
     try {
+      this._isGoogleRedirecting = true;
       this._dom.authGoogleBtn.disabled = true;
+      this._dom.authGoogleBtn.setAttribute('aria-busy', 'true');
       this._buildGoogleAuthButton('Redirecionando para o Google...');
+
+      this._clearGoogleAuthResetTimer();
+      this._googleAuthResetTimer = setTimeout(() => {
+        if (this._isGoogleRedirecting) {
+          this._resetAuthLoadingState();
+        }
+      }, GOOGLE_AUTH_RESET_TIMEOUT_MS);
+
       await this._repo.signInWithGoogle({ inviteToken: this._pendingInviteToken });
     } catch (error) {
       console.error('Erro ao iniciar login com Google:', error);
-      this._dom.authGoogleBtn.disabled = false;
-      this._buildGoogleAuthButton('Continuar com Google');
+      this._resetAuthLoadingState();
       this._showAuthFeedback(error.message || 'Não foi possível iniciar o login com Google.', 'error');
       this.showToast(error.message || 'Não foi possível iniciar o login com Google.', 'error');
     }
@@ -2279,8 +2347,10 @@ export class ChecklistUI {
     const fullName = this._dom.authNameInput.value;
 
     try {
+      this._isAuthSubmitting = true;
       this._showAuthFeedback('');
       this._dom.authSubmitBtn.disabled = true;
+      this._dom.authSubmitBtn.setAttribute('aria-busy', 'true');
 
       if (this._authMode === 'signup') {
         const res = await this._repo.signUp({
@@ -2322,6 +2392,8 @@ export class ChecklistUI {
       this._showAuthFeedback(error.message || 'Falha na autenticação.', 'error');
       this.showToast(error.message || 'Falha na autenticação.', 'error');
     } finally {
+      this._isAuthSubmitting = false;
+      this._dom.authSubmitBtn.setAttribute('aria-busy', 'false');
       this._dom.authSubmitBtn.disabled = !this._repo.isCloudConfigured();
     }
   }
